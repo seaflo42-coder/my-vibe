@@ -41,21 +41,30 @@ const { makeHome } = require('./fixture');
 
     // 지름길: 안전한 항목 한 번에 고르기 → 중복 사본 3 + 설치 파일 1 + 캐시 1 + 로그 1
     await page.click('#safeBtn');
-    assert.match(await page.locator('#actionbar .info b').innerText(), /^9개/);
+    assert.match(await page.locator('#actionbar .info b').innerText(), /^10개/);
     await page.click('#actionbar >> text=선택 해제');
     assert.ok(await page.locator('#actionbar').isHidden());
 
     // 중복 파일: 추천대로 고르면 원본으로 보이는 파일만 남는다
     await page.click('.nav-item:has-text("중복 파일")');
-    assert.strictEqual(await page.locator('.group').count(), 2);
+    assert.strictEqual(await page.locator('.group').count(), 3);
     await page.click('button:has-text("추천대로 고르기")');
-    assert.strictEqual(await page.locator('.row.picked').count(), 3);
+    assert.strictEqual(await page.locator('.row.picked').count(), 4);
     assert.match(await page.locator('.group').first().locator('.row:not(.picked) .name').innerText(), /Documents$/);
     await page.waitForTimeout(600);
+    // 작업 폴더(git 저장소) 안의 파일은 자동으로 고르지 않고 표시를 붙인다
+    const repoRow = page.locator('label.row:has-text("Projects/site/assets")');
+    assert.ok(await repoRow.locator('.keep.repo').count(), '작업 폴더 표시');
+    assert.ok(!(await repoRow.locator('input').isChecked()), '작업 폴더 안의 파일은 자동 선택하지 않음');
     await shot('3-dups');
+    await page.waitForTimeout(4000); // 안내 알림이 사라진 뒤
+    await repoRow.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot('3d-repo');
+    await page.evaluate(() => { document.getElementById('main').scrollTop = 0; });
     // 마지막 남은 사본은 체크할 수 없어야 한다
     await page.locator('.group').first().locator('.row:not(.picked) input').click();
-    assert.strictEqual(await page.locator('.row.picked').count(), 3);
+    assert.strictEqual(await page.locator('.row.picked').count(), 4);
 
     // 기준 줄: 이름을 누르면 이름순, 다시 누르면 반대로
     const titles = () => page.locator('.group .title').allInnerTexts();
@@ -75,7 +84,7 @@ const { makeHome } = require('./fixture');
     await page.fill('#searchInput', '없는이름');
     assert.ok(await page.locator('text=찾는 항목이 없어요').isVisible());
     await page.click('#searchClear');
-    assert.strictEqual(await page.locator('.group').count(), 2);
+    assert.strictEqual(await page.locator('.group').count(), 3);
 
     // 계층 보기: 묶음 → 항목 → 자세히. 여기서도 마지막 사본은 고를 수 없다
     await page.click('#viewSeg [data-mode="columns"]');
@@ -90,8 +99,8 @@ const { makeHome } = require('./fixture');
 
     // 갤러리 보기: 큰 미리보기 + 아래 줄, 화살표로 이동
     await page.click('#viewSeg [data-mode="gallery"]');
-    assert.strictEqual(await page.locator('.strip .cellthumb').count(), 5);
-    assert.strictEqual(await page.locator('.strip .cellthumb.picked').count(), 3);
+    assert.strictEqual(await page.locator('.strip .cellthumb').count(), 7);
+    assert.strictEqual(await page.locator('.strip .cellthumb.picked').count(), 4);
     const before = await page.locator('.strip-wrap .count').innerText();
     await page.keyboard.press('ArrowRight');
     assert.notStrictEqual(await page.locator('.strip-wrap .count').innerText(), before);

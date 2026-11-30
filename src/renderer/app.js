@@ -191,7 +191,8 @@
   function selectDuplicates(rule) {
     for (const g of S.result.groups) {
       const keep = rule === 'newest' ? [...g.files].sort((a, b) => b.mtimeMs - a.mtimeMs)[0].path : g.keep;
-      for (const f of g.files) toggle(f.path, f.size, f.path !== keep);
+      // 작업 폴더(git 저장소) 안의 파일은 자동으로 고르지 않는다
+      for (const f of g.files) toggle(f.path, f.size, f.path !== keep && !f.repo);
     }
   }
   function clearDupSelection() {
@@ -203,7 +204,7 @@
     selectDuplicates('keep');
     const keeps = new Set(S.result.groups.map((g) => g.keep)); // 묶음마다 남기기로 한 파일은 건드리지 않는다
     for (const c of S.result.categories) {
-      if (c.safety === 'safe') for (const i of c.items) if (!keeps.has(i.path)) toggle(i.path, i.size, true);
+      if (c.safety === 'safe') for (const i of c.items) if (!keeps.has(i.path) && !i.repo) toggle(i.path, i.size, true);
     }
     render();
     toast(`안전한 항목 ${nf.format(S.selected.size)}개를 골랐어요. 아래에서 휴지통으로 옮기세요.`);
@@ -804,7 +805,7 @@
   }
   function checkbox(sec, it, on) {
     // 범위로 고를 때는 "원본 추정" 파일은 건너뛰어, 실수로 원본까지 고르지 않게 한다
-    const key = rangeKey(`${sec.id || sec.kind || ''}|${it.path}`, (v, quiet) => { if (!(quiet && v && it.keep)) toggleItem(sec, it, v, quiet); });
+    const key = rangeKey(`${sec.id || sec.kind || ''}|${it.path}`, (v, quiet) => { if (!(quiet && v && (it.keep || it.repo))) toggleItem(sec, it, v, quiet); });
     return h('input', {
       type: 'checkbox', checked: on, 'aria-label': `${it.name} 선택`, 'data-key': key,
       onclick: (e) => e.stopPropagation(),
@@ -814,7 +815,8 @@
       },
     });
   }
-  const keepBadge = (it, on) => it.keep && !on && h('span', { class: 'keep' }, '원본 추정 · 남김');
+  const keepBadge = (it, on) => (it.repo && !on ? h('span', { class: 'keep repo', title: '저장소(git)가 기억하는 작업 폴더 안의 파일이에요. 지우면 다음에 저장할 때 저장소에서도 사라질 수 있어 자동으로 고르지 않아요.' }, '작업 폴더 안 · 남김')
+    : it.keep && !on && h('span', { class: 'keep' }, '원본 추정 · 남김'));
   function secHeadTools(sec, gone) {
     if (sec.group) return null;
     const picked = sec.items.filter((i) => gone(i.path));
@@ -822,7 +824,7 @@
     return h('div', { class: 'cat-tools' },
       h('label', {}, h('input', {
         type: 'checkbox', checked: all, indeterminate: picked.length > 0 && !all,
-        onchange: (e) => { for (const i of sec.items) toggle(i.path, i.size, e.target.checked); render(); },
+        onchange: (e) => { for (const i of sec.items) if (!(e.target.checked && i.repo)) toggle(i.path, i.size, e.target.checked); render(); },
       }), `전체 선택 (${nf.format(sec.items.length)}개)`),
       h('span', { class: 'grow' }));
   }
@@ -1445,8 +1447,10 @@
   // 지금 조건에 맞는 파일을 (화면에 다 보이지 않아도) 전부 고르거나 해제한다
   async function selectAllTyped(on) {
     const all = await api.typesAll({ exts: [...T.exts], query: query() }).catch(() => []);
-    for (const [p, size] of all) toggle(p, size, on);
+    let skipped = 0;
+    for (const [p, size, repo] of all) { if (on && repo) skipped++; else toggle(p, size, on); }
     render();
+    if (skipped) toast(`작업 폴더(저장소) 안의 파일 ${nf.format(skipped)}개는 고르지 않았어요. 필요하면 하나씩 눌러 고르세요.`);
   }
   function viewTypes() {
     T.panes = false;

@@ -32,13 +32,24 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
   const skip = new Set(skipPaths.map((p) => path.resolve(p)));
   const seenDirs = new Set();
   const stack = [];
-  for (const r of roots) stack.push(path.resolve(r));
+  // 작업 폴더(안에 .git이 있는 폴더, 곧 git 저장소) 안의 파일에는 표시를 해 둔다.
+  // 저장소가 기억하는 파일이 작업 폴더에서 사라지면, 다음에 저장할 때 저장소에서도 지워지기 때문이다.
+  const hasGit = async (d) => { try { await fsp.lstat(path.join(d, '.git')); return true; } catch { return false; } };
+  for (const r of roots) {
+    const root = path.resolve(r);
+    let repo = false;
+    for (let d = path.dirname(root); ; d = path.dirname(d)) {
+      if (await hasGit(d)) { repo = true; break; }
+      if (d === path.dirname(d)) break;
+    }
+    stack.push({ dir: root, repo });
+  }
   const stats = { files: 0, dirs: 0, bytes: 0, denied: [], errors: 0 };
   let lastTick = 0;
 
   while (stack.length) {
     if (isCancelled && isCancelled()) break;
-    const dir = stack.pop();
+    const { dir, repo: parentRepo } = stack.pop();
     if (seenDirs.has(dir) || skip.has(dir)) continue;
     seenDirs.add(dir);
     let entries;
@@ -50,6 +61,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
       continue;
     }
     stats.dirs++;
+    const repo = parentRepo || entries.some((e) => e.name === '.git');
     const fileNames = [];
     for (const ent of entries) {
       const name = ent.name;
@@ -57,7 +69,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
       if (ent.isSymbolicLink()) continue;
       if (ent.isDirectory()) {
         if (SKIP_DIR_NAMES.has(name) || isPackageDir(name)) continue;
-        stack.push(path.join(dir, name));
+        stack.push({ dir: path.join(dir, name), repo });
       } else if (ent.isFile()) {
         fileNames.push(name);
       }
@@ -85,6 +97,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
           ino: st.ino,
           // iCloud에만 있고 맥에는 내려받지 않은 파일(공간을 차지하지 않음)
           cloudOnly: st.size > 0 && st.blocks === 0,
+          ...(repo ? { repo: true } : null),
         });
       }
     }

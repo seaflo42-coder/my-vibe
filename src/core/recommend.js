@@ -68,7 +68,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
   step('설치 파일');
   const installers = files
     .filter((f) => f.size >= 100 * 1000 && INSTALLER_EXTS.has(path.extname(f.path).toLowerCase()) && !f.cloudOnly)
-    .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs }))
+    .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) }))
     .sort((a, b) => b.size - a.size);
   installers.forEach((i) => used.add(i.path));
   if (installers.length) {
@@ -189,7 +189,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
     .filter((f) => f.size >= LARGE_FILE && !f.cloudOnly && !used.has(f.path) && !inOldDl(f.path))
     .sort((a, b) => b.size - a.size)
     .slice(0, 200)
-    .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs }));
+    .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) }));
   if (large.length) {
     cats.push(category('large', '용량이 큰 파일', '100MB가 넘는 파일이에요. 더 이상 필요 없는 것만 골라서 지우세요.', 'review', large));
   }

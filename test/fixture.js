@@ -58,6 +58,13 @@ function makeHome() {
   // 보안 점검 확인용: 알려진 가짜 정리 프로그램 이름의 자동 실행 항목
   write(path.join(home, 'Library/LaunchAgents/com.mackeeper.agent.plist'),
     '<?xml version="1.0"?><plist><dict><key>Label</key><string>com.mackeeper.agent</string><key>ProgramArguments</key><array><string>/Users/Shared/.helper/agent</string></array><key>RunAtLoad</key><true/></dict></plist>');
+  // 작업 폴더(git 저장소) 확인용: 저장소 안의 파일과 똑같은 사본이 밖에 있다.
+  // 이름·날짜만 보면 밖의 것이 원본처럼 보이지만, 저장소 안의 것을 남겨야 한다
+  const hero = crypto.randomBytes(1400 * 1000);
+  write(path.join(home, 'Projects/site/.git/HEAD'), 'ref: refs/heads/main');
+  write(path.join(home, 'Projects/site/assets/hero copy.bin'), hero);
+  write(path.join(home, 'Documents/hero.bin'), hero);
+  fs.utimesSync(path.join(home, 'Documents/hero.bin'), new Date('2020-01-01'), new Date('2020-01-01'));
   // 파일 종류 탭 확인용: 디자인·동영상 파일 (작은 것도 찾아야 한다)
   write(path.join(home, 'Documents/design/logo.ai'), crypto.randomBytes(200 * 1000));
   write(path.join(home, 'Documents/design/poster.psd'), crypto.randomBytes(1500 * 1000));

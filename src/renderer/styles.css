@@ -506,3 +506,5 @@ main.fill { overflow: hidden; padding-bottom: 90px; -webkit-mask-image: none; ma
 .modal .li-t .chipq { margin-left: 8px; vertical-align: 1px; }
 /* 아주 낮은 블록은 용량만 보여준다 (이름은 마우스를 올리면 나온다) */
 .tm.xs .tm-t { display: none; }
+/* 작업 폴더(git 저장소) 안의 파일 */
+.keep.repo { color: #9ecbff; background: rgba(10,132,255,.18); }

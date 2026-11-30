@@ -38,7 +38,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = t
   });
   if (isCancelled()) return null;
 
-  const slim = (f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs });
+  const slim = (f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) });
   // 확장자별 묶음: 화면에는 요약만 보내고, 파일 목록은 앱 본체가 갖고 있다가 필요한 만큼만 건넨다
   const byExt = indexByType(files);
   const typeFiles = {};

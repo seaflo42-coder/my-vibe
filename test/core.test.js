@@ -20,14 +20,14 @@ test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 const rel = (p) => path.relative(home, p);
 
 test('내용이 완전히 같은 파일만 중복으로 묶는다', () => {
-  assert.strictEqual(result.groups.length, 2);
+  assert.strictEqual(result.groups.length, 3);
   const g = result.groups.map((x) => x.files.map((f) => rel(f.path)).sort());
   assert.deepStrictEqual(g.find((x) => x.length === 3), ['Desktop/report copy.bin', 'Documents/report.bin', 'Documents/sub/report (2).bin']);
-  const two = g.find((x) => x.length === 2);
+  const two = g.find((x) => x.length === 2 && x.some((p) => p.startsWith('Movies/')));
   // 하드링크는 사본으로 세지 않는다
   assert.strictEqual(two.length, 2);
   assert.ok(two.includes('Movies/photo-dup.bin'));
-  assert.strictEqual(result.summary.dupWasted, 2 * MB * 2 + 2 * MB);
+  assert.strictEqual(result.summary.dupWasted, 2 * MB * 2 + 2 * MB + 1400 * 1000);
 });
 
 test('원본 추정: 사본 표시가 없는 파일을 남길 파일로 고른다', () => {
@@ -39,6 +39,17 @@ test('원본 추정: 사본 표시가 없는 파일을 남길 파일로 고른�
   assert.strictEqual(pick(['/u/Documents/보고서 복사본.hwp', '/u/Documents/보고서.hwp']), '/u/Documents/보고서.hwp');
   assert.strictEqual(pick(['/u/Pictures/IMG_0012.jpg', '/u/Pictures/IMG_0012 2.jpg']), '/u/Pictures/IMG_0012.jpg');
   assert.strictEqual(pick(['/u/a/x.mov', '/u/b/x.mov']), '/u/a/x.mov'); // 구분이 안 되면 더 오래된 쪽
+});
+
+test('작업 폴더(git 저장소) 안의 파일은 표시해 두고, 중복이면 저장소 쪽을 남긴다', () => {
+  const g = result.groups.find((x) => x.files.some((f) => rel(f.path) === 'Documents/hero.bin'));
+  const inRepo = g.files.find((f) => rel(f.path) === 'Projects/site/assets/hero copy.bin');
+  assert.strictEqual(inRepo.repo, true);
+  assert.ok(!g.files.find((f) => rel(f.path) === 'Documents/hero.bin').repo);
+  // 이름("copy")과 날짜만 보면 밖의 파일이 원본 같지만, 저장소 안의 파일을 남긴다
+  assert.strictEqual(rel(g.keep), 'Projects/site/assets/hero copy.bin');
+  // 저장소 밖의 파일에는 표시가 붙지 않는다
+  assert.ok(result.groups.filter((x) => x !== g).every((x) => x.files.every((f) => !f.repo)));
 });
 
 test('앱·사진 보관함·숨김·Library·링크 안쪽은 중복 후보에 넣지 않는다', () => {

@@ -330,7 +330,7 @@ ipcMain.handle('types:list', (_e, o = {}) => {
 ipcMain.handle('types:all', (_e, o = {}) => {
   const files = typedFiles({ exts: o.exts, query: o.query, sort: null });
   rememberTyped(files);
-  return files.map((f) => [f.path, f.size]);
+  return files.map((f) => [f.path, f.size, f.repo ? 1 : 0]);
 });
 ipcMain.handle('types:summary', () => filetypes.summarize(lastScan.typeFiles));
 
