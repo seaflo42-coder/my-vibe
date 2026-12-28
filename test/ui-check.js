@@ -2,21 +2,27 @@
 // 실제 앱을 띄워서 "검사 → 선택 → 휴지통으로 이동" 전체 흐름을 확인한다.
 // 가짜 홈 폴더를 쓰므로 실제 파일은 건드리지 않는다.
 //   실행: xvfb-run -a node test/ui-check.js [스크린샷 저장 폴더]
-// 서로 상관없는 두 부분을 동시에 돌려 시간을 줄인다. 한 부분만 보려면 UI_PART=clean 또는 UI_PART=more
+// 서로 상관없는 부분을 동시에 돌려 시간을 줄인다. 일부만 보려면 UI_PART=clean 또는 UI_PART=sort,stay 처럼 적는다
 //   clean : 검사 → 고르기 → 휴지통, 보기 방식, 검색, 파일 종류
 //   more  : 비슷한 사진, 앱, 최적화, 앱을 껐다 켰을 때
+//   tabs  : 모든 탭의 정렬 · 필터 · 버튼 자리 · 지운 뒤 머무는지 (test/tabs.js)
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const assert = require('node:assert');
 const { _electron: electron } = require('playwright-core');
 const { makeHome } = require('./fixture');
+const { checkTabs, TAB_PARTS } = require('./tabs');
 
 async function run(part) {
   const shots = process.argv[2];
   // 움직임이 멎기를 기다리는 시간은 화면을 찍을 때만 필요하다
   const settle = (ms) => new Promise((ok) => setTimeout(ok, shots ? ms : 60));
   const home = makeHome({ photos: true });
+  // 폴더 줄을 펼쳐 볼 때 쓰는, 안에 폴더가 또 있는 폴더
+  const nest = require('path').join(home, 'Library/Caches/com.example.app/previews');
+  require('fs').mkdirSync(nest, { recursive: true });
+  for (const [n, size] of [['one.bin', 700000], ['two.bin', 300000]]) require('fs').writeFileSync(require('path').join(nest, n), require('crypto').randomBytes(size));
   // 새 버전 알림 확인용: 내려받기 페이지 대신 답해 주는 가짜 서버
   const feed = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ tag_name: feed.version })); });
   feed.version = 'v99.1.0';
@@ -57,15 +63,22 @@ async function run(part) {
     await page.evaluate(() => { document.getElementById('main').scrollTop = 0; });
 
     // 지름길: 안전한 항목 한 번에 고르기 → 중복 사본 3 + 설치 파일 1 + 캐시 1 + 로그 1
+    const info = () => page.locator('.info b').first().innerText();
+    assert.ok(await page.locator('#trashBtn').isDisabled(), '고르기 전에는 휴지통 버튼이 흐림');
+    const at = async (q) => { const b = await page.locator(q).boundingBox(); return [Math.round(b.x), Math.round(b.y)]; };
+    const spot = [await at('#safeBtn'), await at('#trashBtn')];
     await page.click('#safeBtn');
-    assert.match(await page.locator('#actionbar .info b').innerText(), /^10개/);
-    await page.click('#actionbar >> text=선택 해제');
-    assert.ok(await page.locator('#actionbar').isHidden());
+    assert.match(await info(), /^10개/);
+    assert.deepStrictEqual([await at('#safeBtn'), await at('#trashBtn')], spot, '고른 뒤에도 버튼 자리가 그대로');
+    await settle(4200);
+    await shot('2c-safe');
+    await page.click('#homeActs >> text=선택 해제');
+    assert.ok(await page.locator('#trashBtn').isDisabled());
 
     // 중복 파일: 추천대로 고르면 원본으로 보이는 파일만 남는다
     await page.click('.nav-item:has-text("중복 파일")');
     assert.strictEqual(await page.locator('.group').count(), 3);
-    await page.click('button:has-text("추천대로 고르기")');
+    await page.click('#cmdbar .p-rec');
     assert.strictEqual(await page.locator('.row.picked').count(), 4);
     assert.match(await page.locator('.group').first().locator('.row:not(.picked) .name').innerText(), /Documents$/);
     await settle(600);
@@ -124,22 +137,20 @@ async function run(part) {
     await settle(500);
     await shot('3c-gallery');
     // Shift: 갤러리와 계층에서도 지금 보는 항목부터 누른 항목까지 고른다. 묶음마다 하나는 남는다
-    await page.click('.toolsrow button:has-text("선택 해제")');
+    await page.click('#cmdbar .p-clear');
     await page.locator('.strip .cellthumb').first().click();
     await page.locator('.strip .cellthumb').last().click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.strip .cellthumb.picked').count(), 4, '갤러리 Shift 범위 선택');
-    assert.match(await page.locator('.dbtns .quick').innerText(), /개 휴지통으로/);
-    await shot('3f-gallery-quick');
+    await shot('3f-gallery');
     await page.click('#viewSeg [data-mode="columns"]');
-    await page.click('.toolsrow button:has-text("선택 해제")');
+    await page.click('#cmdbar .p-clear');
     const crows = page.locator('.col').nth(1).locator('.crow');
     await page.locator('.col').first().locator('.crow').first().click();
     await crows.first().locator('.text').click();
     await crows.last().locator('.text').click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.col').nth(1).locator('.crow.picked').count(), await crows.count() - 1, '계층 Shift 범위 선택');
-    assert.ok(await page.locator('.quick').count() <= 1);
-    await shot('3g-columns-quick');
-    await page.click('.toolsrow button:has-text("추천대로 고르기")');
+    await shot('3g-columns');
+    await page.click('#cmdbar .p-rec');
     await page.click('#viewSeg [data-mode="list"]');
 
     // 정리 추천
@@ -157,7 +168,10 @@ async function run(part) {
     await settle(500);
     await shot('5-confirm');
     await page.click('.modal .btn.primary');
-    await page.waitForSelector('.result:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
+    await page.waitForSelector('.toast:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
+    assert.strictEqual(await page.locator('.nav-item[aria-current="page"]').innerText(), '정리 추천', '지운 뒤에도 정리 추천에 머묾');
+    await page.click('.nav-item:has-text("저장공간")');
+    await page.waitForSelector('.result:has-text("휴지통으로 옮겼어요")');
     assert.match(await page.locator('.stepper .now').innerText(), /비우기/);
     await settle(700);
     await shot('6-done');
@@ -191,7 +205,7 @@ async function run(part) {
     const trows = page.locator('.typelist label.row');
     await trows.nth(0).locator('input').click();
     await trows.nth(2).locator('input').click({ modifiers: ['Shift'] });
-    assert.match(await page.locator('#actionbar .info b').innerText(), /^3개/, 'Shift 범위 선택');
+    assert.match(await page.locator('.info b').first().innerText(), /^3개/, 'Shift 범위 선택');
     // 같은 방식으로 범위 해제
     await trows.nth(0).locator('input').click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.typelist label.row.picked').count(), 0, 'Shift 범위 해제');
@@ -199,10 +213,10 @@ async function run(part) {
     await trows.nth(0).locator('.size').click();
     await trows.nth(2).locator('.size').click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.typelist label.row.picked').count(), 3, '줄을 눌러 Shift 범위 선택');
-    await page.click('.typelist .cat-tools >> text=선택 해제');
+    await page.click('#cmdbar .p-clear');
     // 모두 고르기 → 휴지통
-    await page.click('#typeAll');
-    assert.match(await page.locator('#actionbar .info b').innerText(), /^3개/);
+    await page.click('#cmdbar .p-all');
+    assert.match(await page.locator('.info b').first().innerText(), /^3개/);
     await settle(400);
     await shot('9b-types-picked');
     // 고른 뒤에 파일 하나가 다른 곳에서 먼저 지워진 경우: 실패 창을 띄우지 않고 목록에서 조용히 뺀다
@@ -213,7 +227,7 @@ async function run(part) {
     await page.waitForSelector('.toast:has-text("2개 항목을 휴지통으로 옮겼어요")', { timeout: 30000 });
     assert.ok((await page.locator('.toast').last().innerText()).includes('이미 없어진 1개'), '이미 없어진 파일 안내');
     assert.strictEqual(await page.locator('.modal').count(), 0, '이미 없어진 파일로 실패 창을 띄우지 않음');
-    assert.strictEqual(await page.locator('#actionbar .info b').count() ? await page.locator('.typelist label.row.picked').count() : 0, 0, '선택이 남아 있지 않아야 함');
+    assert.strictEqual(await page.locator('.typelist label.row.picked').count(), 0, '선택이 남아 있지 않아야 함');
     assert.ok(await page.locator('.nav-item[aria-current="page"]:has-text("파일 종류"), .nav-item.on:has-text("파일 종류"), .nav-item.active:has-text("파일 종류")').count(), '파일 종류 탭에 머물러야 함');
     assert.ok(await page.locator('.browser.types').count(), '파일 종류 화면이 그대로 보여야 함');
     for (const f of ['logo.ai', 'poster.psd', 'icon.eps']) assert.ok(!fs.existsSync(path.join(home, 'Documents/design', f)), f + ' 는 옮겨져야 함');
@@ -223,13 +237,15 @@ async function run(part) {
     assert.ok(await page.locator('.tchip[data-ext="mp4"]').isVisible());
 
     }
+    if (TAB_PARTS.includes(part)) await checkTabs({ page, home, shot, settle, only: part });
     if (part === 'more') {
     // 먼저 중복 사본을 치워 둔다 (맨 끝에서 껐다 켰을 때 다시 나오지 않는지 본다)
     await page.click('.nav-item:has-text("중복 파일")');
-    await page.click('button:has-text("추천대로 고르기")');
+    await page.click('#cmdbar .p-rec');
     await page.click('#trashBtn');
     await page.click('.modal .btn.primary');
-    await page.waitForSelector('.result:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
+    await page.waitForSelector('.toast:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
+    assert.strictEqual(await page.locator('.nav-item[aria-current="page"]').innerText(), '중복 파일', '지운 뒤에도 중복 파일에 머묾');
 
     // 비슷한 사진 탭: 비교 → 묶음 → 한 장만 남기기 → 휴지통
     await page.click('.nav-item:has-text("사진")');
@@ -244,64 +260,18 @@ async function run(part) {
     assert.deepStrictEqual(await names(), [['IMG_2041 작게.png', 'IMG_2041.png', 'IMG_2042.png'], ['IMG_2107.png', 'IMG_2108.png'], ['dune-1.png', 'dune-2.png'], ['snow-1.png', 'snow-2.png', 'snow-3.png']], '비슷한 사진끼리만 묶고, 혼자인 사진은 넣지 않음');
     await settle(1500);
     await shot('10b-photos');
-    // 순서 바꾸기 · 검색 · 작업 폴더 묶음 숨기기
-    const heads = () => page.locator('.pgroup').evaluateAll((gs) => gs.map((g) => g.querySelector('.pmeta .name').textContent.split(/[_-]/)[0]));
-    const bySize = await heads();
-    await page.click('[data-sort="old"]');
-    assert.strictEqual((await heads())[0], 'dune', '오래된 순');
-    assert.strictEqual(await page.locator('[data-sort][aria-pressed="true"]').getAttribute('data-sort'), 'old');
-    await settle(500);
-    await shot('10h-photos-sort');
-    await page.click('[data-sort="new"]');
-    assert.strictEqual((await heads()).pop(), 'dune', '최신순');
-    await page.click('[data-sort="count"]');
-    const many = await page.locator('.pgroup').evaluateAll((gs) => gs.map((g) => g.querySelectorAll('.pcard').length));
-    assert.deepStrictEqual(many, [...many].sort((x, y) => y - x), '장수 많은 순');
-    await page.click('[data-sort="size"]');
-    assert.deepStrictEqual(await heads(), bySize);
-    await page.click('#photoHideRepo');
-    assert.ok(!(await heads()).includes('dune') && (await heads()).length === 3, '작업 폴더 사진뿐인 묶음 숨기기');
-    await page.click('#photoHideRepo');
-    await page.click('#searchBtn');
-    await page.fill('#searchInput', 'snow-3');
-    assert.deepStrictEqual(await heads(), ['snow'], '사진 이름으로 검색');
-    await page.fill('#searchInput', '없는이름');
-    await page.click('.empty button:has-text("검색 지우기")');
-    assert.strictEqual((await heads()).length, 4);
-    // 작업 폴더 사진: 전부 그 안이면 버튼 대신 까닭을, 일부만 그 안이면 밖의 것만 고르는 버튼을 보여준다
+    // 묶음마다 버튼 넷이 같은 자리에 있다. 작업 폴더 사진뿐이면 추천만 흐리게 하고, 모두 선택은 쓸 수 있다
     const dune = page.locator('.pgroup', { hasText: 'dune-1.png' });
-    assert.strictEqual(await dune.locator('.group-head button').count(), 0);
-    assert.ok((await dune.locator('.group-head').innerText()).includes('직접 골라 주세요'));
     const snow = page.locator('.pgroup', { hasText: 'snow-3.png' });
-    await snow.locator('button:has-text("작업 폴더 밖 사진만 고르기")').click();
+    const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
+    assert.ok(await dune.locator('.g-rec').isDisabled() && await dune.locator('.g-all').isEnabled());
+    assert.ok((await dune.locator('.group-head').innerText()).includes('추천하지 않아요'));
+    await snow.locator('.g-rec').click();
     assert.deepStrictEqual(await snow.locator('.pcard.picked .name').allInnerTexts(), ['snow-3.png']);
     await snow.scrollIntoViewIfNeeded();
     await settle(600);
     await shot('10d-photos-repo');
-    // 한꺼번에 고르는 버튼을 누르면 바로 곁에 휴지통 버튼이 뜬다
-    assert.match(await snow.locator('.group-head .quick').innerText(), /1개 휴지통으로/);
-    await snow.locator('button:has-text("선택 해제")').click();
-    assert.strictEqual(await page.locator('.quick').count(), 0);
-    const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
-    // 사진을 하나 고르면 그 사진 안에 휴지통 버튼이 뜨고, 다음 사진을 고르면 그리로 옮겨 간다
-    await sea.locator('.pcard input').nth(1).click();
-    assert.match(await sea.locator('.pcard').nth(1).locator('.quick').innerText(), /1개 휴지통으로/);
-    await sea.locator('.pcard input').nth(2).click();
-    assert.strictEqual(await page.locator('.quick').count(), 1);
-    await settle(500);
-    await shot('10g-photos-quick');
-    await sea.locator('.pcard').nth(2).locator('.quick').click();
-    assert.match(await page.locator('.modal').innerText(), /2개 항목/);
-    await page.click('.modal .btn:has-text("취소")');
-    assert.strictEqual(await sea.locator('.pcard.picked').count(), 2, '버튼을 눌러도 고른 것은 그대로');
-    await sea.locator('.pcard input').nth(2).click();
-    assert.strictEqual(await page.locator('.quick').count(), 0, '해제한 자리에는 뜨지 않음');
-    await sea.locator('.pcard input').nth(1).click();
-    // 아래쪽 막대는 내용의 가운데에 있다
-    await sea.locator('.pcard input').nth(1).click();
-    const mid = await page.evaluate(() => ['.wrap', '#actionbar'].map((q) => { const r = document.querySelector(q).getBoundingClientRect(); return r.left + r.width / 2; }));
-    assert.ok(Math.abs(mid[0] - mid[1]) < 12, `막대 위치 ${mid}`);
-    await sea.locator('.pcard input').nth(1).click();
+    await snow.locator('.g-clear').click();
     // Shift: 여러 묶음에 걸쳐 고르되, 사이에 낀 추천 사진과 작업 폴더 사진은 건너뛰고 알려 준다
     const picked = async () => (await page.locator('.pcard.picked .name').allInnerTexts()).sort();
     const shift = { modifiers: ['Shift'] };
@@ -319,15 +289,15 @@ async function run(part) {
     assert.ok(await dune.locator('.pcard.picked').count() >= 1);
     await snow.evaluate((e) => e.scrollIntoView({ block: 'center' }));
     await page.click('#trashBtn');
-    assert.match(await page.locator('.modal .warnline').innerText(), /안의 파일 [23]개/);
+    assert.match(await page.locator('.modal .warnline').innerText(), /폴더의 파일 [23]개/);
     await settle(4200);
     await shot('10e-photos-shift-confirm');
     await page.click('.modal .btn:has-text("취소")');
     // 같은 방식으로 한꺼번에 해제
-    await page.click('#actionbar button:has-text("선택 해제")');
+    await page.click('#cmdbar .p-clear');
     assert.deepStrictEqual(await picked(), []);
     assert.ok(!(await sea.locator('.pcard:has(.keep)').innerText()).includes('작게'), '화소가 많은 사진을 남길 사진으로 추천');
-    await sea.locator('button:has-text("한 장만 남기기")').click();
+    await sea.locator('.g-rec').click();
     assert.strictEqual(await sea.locator('.pcard.picked').count(), 2);
     // 추천 사진까지 고르면 막지는 않되, 모두 지워진다고 알린다
     await sea.locator('.pcard:not(.picked) input').click();
@@ -356,7 +326,7 @@ async function run(part) {
     await page.waitForSelector('.leftovers .row', { timeout: 60000 });
     // 앱의 세부 정보(사용 기록·용량)가 채워질 때까지 기다린다.
     // (맥이 어떤 사용 기록을 돌려주든 통과하도록 '전체' 목록에서 확인한다)
-    await page.click('.applist .seg button:has-text("전체")');
+    await page.click('#cmdbar [data-appfilter="all"]');
     const oldTool = page.locator('.applist .cell:has-text("Old Tool")');
     await oldTool.waitFor({ timeout: 60000 });
     await page.waitForFunction(() => {
@@ -369,7 +339,7 @@ async function run(part) {
     await settle(600);
     await shot('8-apps');
     // 찌꺼기 정리
-    await page.locator('.leftovers .cat-tools input').check();
+    await page.click('.leftovers .l-all');
     await page.click('#leftBtn');
     await page.click('.modal .btn.primary');
     await page.waitForSelector('.toast:has-text("남은 파일 2개")', { timeout: 20000 });
@@ -448,4 +418,7 @@ async function run(part) {
     fs.rmSync(home, { recursive: true, force: true });
   }
 }
-Promise.all((process.env.UI_PART ? [process.env.UI_PART] : ['clean', 'more']).map(run)).catch((e) => { console.error(e); process.exit(1); });
+// 한 번에 네 개까지만 띄운다 (컴퓨터가 버거우면 기다리는 시간이 넘쳐 엉뚱하게 실패한다)
+const parts = (process.env.UI_PART || 'clean,more,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
+const work = async () => { while (parts.length) await run(parts.shift()); };
+Promise.all([1, 2, 3, 4].map(work)).catch((e) => { console.error(e); process.exit(1); });

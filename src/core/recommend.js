@@ -20,6 +20,8 @@ async function listChildren(dir) {
   }
 }
 
+/** 폴더가 마지막으로 바뀐 때. 날짜로 정렬하고 거를 수 있어야 하므로 비워 두지 않는다 */
+const touched = (p) => fsp.lstat(p).then((st) => st.mtimeMs, () => 0);
 async function sizedChildren(dir, { filter, isCancelled, minSize = MIN_ITEM } = {}) {
   const items = [];
   for (const ent of await listChildren(dir)) {
@@ -99,7 +101,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
   ]) {
     const p = path.join(lib, rel);
     const { size } = await dirSize(p, isCancelled);
-    if (size >= MIN_ITEM) devItems.push({ path: p, name: rel.split('/').slice(1).join(' / '), size, mtimeMs: 0, isDir: true });
+    if (size >= MIN_ITEM) devItems.push({ path: p, name: rel.split('/').slice(1).join(' / '), size, mtimeMs: await touched(p), isDir: true });
   }
   if (devItems.length) {
     cats.push(category('dev', 'Xcode 임시 파일', 'Xcode가 만든 임시 자료예요. 지워도 다시 만들어져요.', 'safe', devItems));
@@ -110,7 +112,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
   const browserItems = [];
   const addBrowser = async (label, p) => {
     const { size } = await dirSize(p, isCancelled);
-    if (size >= MIN_ITEM) browserItems.push({ path: p, name: label, size, mtimeMs: 0, isDir: true });
+    if (size >= MIN_ITEM) browserItems.push({ path: p, name: label, size, mtimeMs: await touched(p), isDir: true });
   };
   await addBrowser('Safari', path.join(lib, 'Containers', 'com.apple.Safari', 'Data', 'Library', 'Caches'));
   await addBrowser('Safari (예전 위치)', path.join(lib, 'Caches', 'com.apple.Safari'));
@@ -195,7 +197,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
   const large = files
     .filter((f) => f.size >= LARGE_FILE && !f.cloudOnly && !used.has(f.path) && !inOldDl(f.path))
     .sort((a, b) => b.size - a.size)
-    .slice(0, 200)
+    .slice(0, 5000)
     .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) }));
   if (large.length) {
     cats.push(category('large', '용량이 큰 파일', '100MB가 넘는 파일이에요. 더 이상 필요 없는 것만 골라서 지우세요.', 'review', large));

@@ -38,9 +38,10 @@ function coverFinder(set) {
  * @param {string[]} ctx.roots 검사했던 폴더
  * @param {Map<string,{size:number,mtimeMs:number,isDir?:boolean,newestMs?:number}>} ctx.known 검사 결과에 있던 항목
  * @param {Array<{keep?:string,files:Array<{path:string}>}>} ctx.dupGroups
+ * @param {Set<string>} [ctx.wholeOk] 폴더 화면에서 "남는 사본이 없다"는 안내를 보고 지우기로 한 항목
  * @returns {Promise<{ok:string[], rejected:Array<{path:string,reason:string}>}>}
  */
-async function validateDeletion(paths, { home, roots = [], known, dupGroups = [] }) {
+async function validateDeletion(paths, { home, roots = [], known, dupGroups = [], wholeOk }) {
   const ok = [];
   const rejected = [];
   const want = new Set();
@@ -62,7 +63,7 @@ async function validateDeletion(paths, { home, roots = [], known, dupGroups = []
     // "오래 손대지 않은 폴더"라서 고른 것은, 그 사이 안에 새 파일이 생기거나 고친 파일이 있으면 지우지 않는다
     if (st.isDirectory() && k.newestMs != null) {
       const now = await dirInfo(p);
-      if (now.newestMs > k.newestMs || now.size !== k.size) return '검사 이후 폴더 안의 내용이 바뀌었어요';
+      if (now.newestMs > k.newestMs || (now.size !== k.size && now.size + now.ds !== k.size)) return '검사 이후 폴더 안의 내용이 바뀌었어요';
     }
     return null;
   };
@@ -96,6 +97,8 @@ async function validateDeletion(paths, { home, roots = [], known, dupGroups = []
     // 그 파일은 평범한 파일이므로, 사용자가 고르면 지울 수 있어야 한다.
     if (alive.length < 2) continue;
     if (!same.length || same.some((m) => !coveredBy(m))) continue; // 요청과 무관하게 남는 사본이 있음
+    // 폴더째 지우겠다고 안내를 보고 확인한 경우에는, 그 안에만 있는 사본까지 지운다
+    if (wholeOk && same.every((m) => wholeOk.has(coveredBy(m)))) continue;
     // 남길 사본을 고른다: 파일 하나만 빼면 되는 쪽을 먼저, 그다음 원본으로 추정된 파일
     const direct = same.filter((m) => want.has(m));
     const pick = direct.find((m) => m === g.keep) || direct[0] || (same.includes(g.keep) ? g.keep : same[0]);
@@ -113,4 +116,4 @@ async function validateDeletion(paths, { home, roots = [], known, dupGroups = []
   return { ok, rejected };
 }
 
-module.exports = { validateDeletion, isInside, coverFinder };
+module.exports = { validateDeletion, isInside, coverFinder, HOME_PROTECTED };

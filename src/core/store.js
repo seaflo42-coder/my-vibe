@@ -69,7 +69,8 @@ async function loadScan(dir, home) {
   const saved = await readBlob(dir, FILES.scan);
   if (!saved || saved.home !== home || !saved.result) return null;
   const { result } = saved;
-  const removed = coverFinder(new Set(await readRemoved(dir)));
+  const gonePaths = await readRemoved(dir);
+  const removed = coverFinder(new Set(gonePaths));
   const same = async (f) => {
     if (removed(f.path)) return false;
     try {
@@ -86,6 +87,8 @@ async function loadScan(dir, home) {
   for (const c of result.categories) {
     if (c.id === 'trash') continue;
     c.items = await keepIf(c.items, same);
+    // 폴더 안의 일부만 지웠던 폴더는 줄어든 크기로 다시 맞춘다
+    for (const i of c.items) if (i.isDir && gonePaths.some((p) => p.startsWith(i.path + '/'))) i.size = (await dirSize(i.path)).size;
     c.total = c.items.reduce((n, i) => n + i.size, 0);
   }
   const trash = await dirSize(path.join(home, '.Trash'));

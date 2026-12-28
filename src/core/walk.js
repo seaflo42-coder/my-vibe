@@ -2,6 +2,7 @@
 // 폴더를 안전하게 훑어보는 모듈. 심볼릭 링크는 따라가지 않고,
 // 앱/사진 보관함 같은 "꾸러미" 폴더와 숨김 폴더 안쪽은 건드리지 않는다.
 const fsp = require('fs/promises');
+const fs = require('fs');
 const path = require('path');
 
 // 폴더처럼 보이지만 실제로는 하나의 파일처럼 다뤄야 하는 꾸러미들
@@ -32,8 +33,8 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
   const skip = new Set(skipPaths.map((p) => path.resolve(p)));
   const seenDirs = new Set();
   const stack = [];
-  // 작업 폴더(안에 .git이 있는 폴더, 곧 git 저장소) 안의 파일에는 표시를 해 둔다.
-  // 저장소가 기억하는 파일이 작업 폴더에서 사라지면, 다음에 저장할 때 저장소에서도 지워지기 때문이다.
+  // 프로젝트 폴더(안에 .git이 있는 폴더, 곧 git 저장소) 안의 파일에는 표시를 해 둔다.
+  // 저장소가 기억하는 파일이 프로젝트 폴더에서 사라지면, 다음에 저장할 때 저장소에서도 지워지기 때문이다.
   const hasGit = async (d) => { try { await fsp.lstat(path.join(d, '.git')); return true; } catch { return false; } };
   for (const r of roots) {
     const root = path.resolve(r);
@@ -113,16 +114,19 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
 
 /**
  * 폴더(또는 파일) 하나를 끝까지 살핀다. 접근 불가 항목은 건너뛴다.
- *  - size     : 차지하는 크기
+ *  - size     : 차지하는 크기 (Finder가 만드는 .DS_Store는 빼고, 그 크기는 ds에 따로)
  *  - newestMs : 안쪽 파일 가운데 가장 최근에 고친 날짜 (폴더 자신의 날짜는 안쪽 깊은 곳의 변화를 알려주지 않는다)
  *  - repo     : 폴더 자신이나 안쪽 어딘가가 git 저장소인지
+ *  - library  : 안쪽 어딘가에 사진 · 음악 보관함이 있는지
  */
 async function dirInfo(target, isCancelled) {
   let size = 0;
+  let ds = 0;
   let count = 0;
   let denied = false;
   let newestMs = 0;
   let repo = false;
+  let library = false;
   const stack = [target];
   while (stack.length) {
     if (isCancelled && isCancelled()) break;
@@ -140,19 +144,24 @@ async function dirInfo(target, isCancelled) {
         const names = await fsp.readdir(p);
         for (const n of names) {
           if (n === '.git') repo = true;
+          if (/\.(photoslibrary|photolibrary|aplibrary|musiclibrary|tvlibrary)$/i.test(n)) library = true;
           stack.push(path.join(p, n));
         }
       } catch (e) {
         if (e.code === 'EACCES' || e.code === 'EPERM') denied = true;
       }
     } else if (st.isFile()) {
+      if (p.endsWith('/.DS_Store')) { ds += st.size; continue; } // Finder가 폴더를 열기만 해도 바뀌는 파일은 빼고
       size += st.size;
       count++;
-      if (st.mtimeMs > newestMs && !p.endsWith('/.DS_Store')) newestMs = st.mtimeMs; // Finder가 폴더를 열기만 해도 바뀌는 파일은 빼고
+      if (st.mtimeMs > newestMs) newestMs = st.mtimeMs;
     }
   }
-  return { size, count, denied, newestMs, repo };
+  return { size, ds, count, denied, newestMs, repo, library };
 }
 const dirSize = dirInfo;
 
-module.exports = { walk, dirInfo, dirSize, isPackageDir, PACKAGE_EXTS };
+/** 정말 하나의 파일처럼 다루는 꾸러미인지. "com.example.app"처럼 이름만 .app으로 끝나는 보통 폴더는 아니다 */
+const isRealPackage = (p) => isPackageDir(path.basename(p)) && (path.extname(p).toLowerCase() !== '.app' || fs.existsSync(path.join(p, 'Contents')));
+
+module.exports = { isRealPackage, walk, dirInfo, dirSize, isPackageDir, PACKAGE_EXTS };

@@ -8,10 +8,12 @@ const { Worker } = require('worker_threads');
 const { validateDeletion, coverFinder } = require('../core/safety');
 const { classifyFinderError, emptyTrashDir, finderTrashArgs, chunk } = require('../core/trash');
 const opt = require('../core/optimize');
+const filter = require('../renderer/filter');
 const filetypes = require('../core/filetypes');
 const apps = require('../core/apps');
 const sec = require('../core/security');
-const { dirSize } = require('../core/walk');
+const { dirSize, dirInfo, isRealPackage } = require('../core/walk');
+const folder = require('../core/folder');
 const store = require('../core/store');
 const similar = require('../core/similar');
 const update = require('../core/update');
@@ -79,7 +81,9 @@ function rememberScan(result) {
   for (const g of result.groups) for (const f of g.files) known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
   for (const c of result.categories) {
     for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null) });
+    for (const i of c.items) if (i.isDir && isRealPackage(i.path)) i.pack = true; // 앱처럼 폴더지만 하나의 파일로 다루는 것은 펼치지 않는다
   }
+  peekSeen = new Set();
   // 확장자별 파일 목록은 앱 본체가 갖고 있다가, 화면이 달라는 만큼만 건넨다
   const typeFiles = new Map(Object.entries(result.typeFiles || {}));
   const dupGroups = [...result.groups, ...(result.moreGroups || [])];
@@ -215,9 +219,9 @@ async function moveToTrash(paths, onProgress) {
   return { trashed, failed, needsPermission };
 }
 
-ipcMain.handle('files:trash', async (_e, paths) => {
+ipcMain.handle('files:trash', async (_e, paths, opts) => {
   if (!Array.isArray(paths)) return { trashed: [], failed: [], freed: 0 };
-  const { ok, rejected } = await validateDeletion(paths, { home: HOME, ...lastScan });
+  const { ok, rejected } = await validateDeletion(paths, { home: HOME, ...lastScan, wholeOk: opts && opts.folder ? folderAsked : undefined });
   const moved = await moveToTrash(ok, (done, total) => send('trash:progress', { done, total }));
   const trashed = [...moved.trashed];
   // 옮기지 못했다고 나왔지만 실제로는 자리에 없는 파일은 옮겨진 것으로 본다 (Finder가 늦게 답한 경우)
@@ -236,6 +240,16 @@ ipcMain.handle('files:trash', async (_e, paths) => {
   }
   const removed = [...trashed, ...gone];
   const goneNow = coverFinder(new Set(removed)); // 없어진 항목이거나, 없어진 폴더 안에 있던 것
+  // 폴더 안의 일부만 지웠으면 그 폴더의 크기를 지운 만큼 줄여 둔다 (그대로 두면 나중에 폴더를 지울 때 "내용이 바뀌었다"고 막힌다)
+  const shrunk = new Map();
+  for (const p of trashed) {
+    const k = lastScan.known.get(p);
+    if (!k) continue;
+    for (let at = path.dirname(p); at.length > 1; at = path.dirname(at)) {
+      const up = lastScan.known.get(at);
+      if (up && up.isDir && !goneNow(at)) { up.size = Math.max(0, up.size - k.size); shrunk.set(at, up.size); }
+    }
+  }
   if (removed.length) for (const p of [...lastScan.known.keys()]) if (goneNow(p)) lastScan.known.delete(p);
   await store.noteRemoved(DATA_DIR, removed).catch(() => {});
   // 없어진 파일을 확장자 목록에서도 뺀다
@@ -253,26 +267,83 @@ ipcMain.handle('files:trash', async (_e, paths) => {
       .filter((g) => g.files.length > 1);
     dropPhotos(goneNow);
   }
-  return { trashed, failed, freed, needsPermission, gone };
+  return { trashed, failed, freed, needsPermission, gone, shrunk: [...shrunk].map(([p, size]) => ({ path: p, size })) };
+});
+
+// ---------- 폴더 열어 보기 ----------
+/** 지워도 된다고 확인된 폴더(정리 추천에 나온 것 등)이거나 그 안에 있는지 */
+const allowed = (p) => {
+  for (let at = p; at.length > 1; at = path.dirname(at)) { const k = lastScan.known.get(at); if (k && k.isDir) return true; }
+  return false;
+};
+const folderCtx = () => ({ home: HOME, roots: lastScan.roots, dupGroups: lastScan.dupGroups, allow: allowed });
+let folderRun = 0; // 다른 폴더로 옮겨 가면 앞서 재던 용량은 그만 잰다
+let folderSeen = new Set(); // 지금 화면에 보여준 폴더와 항목 (미리보기 · Finder에서 보기를 허락하는 범위)
+let peekSeen = new Set(); // 목록에서 화살표로 펼쳐 보여준 항목
+let folderAsked = new Set(); // 지우기 직전에 살펴보고 안내까지 한 항목
+ipcMain.handle('folder:list', async (_e, dir) => {
+  const run = ++folderRun;
+  if (typeof dir !== 'string') return { ok: false, why: '폴더를 열 수 없어요.' };
+  const res = await folder.listFolder(path.resolve(dir), folderCtx());
+  if (!res.ok) return res;
+  folderSeen = new Set([res.path, ...res.items.map((i) => i.path)]);
+  const { hiddenPaths, ...out } = res;
+  const dirs = [...res.items.filter((i) => i.isDir).map((i) => i.path), ...hiddenPaths];
+  mapLimit(dirs, 4, async (p) => {
+    if (run !== folderRun) return;
+    const info = await dirInfo(p, () => run !== folderRun);
+    if (run === folderRun) send('folder:size', { run, path: p, size: info.size, count: info.count, repo: info.repo, hidden: hiddenPaths.includes(p) });
+  }).then(() => { if (run === folderRun) send('folder:size', { run, done: true }); });
+  return { ...out, run };
+});
+ipcMain.handle('folder:close', () => { folderRun++; });
+// 목록의 폴더 줄을 화살표로 펼칠 때: 안에 든 것을 돌려주고, 그 자리에서 바로 고를 수 있게 등록한다
+ipcMain.handle('folder:peek', async (_e, dir) => {
+  if (typeof dir !== 'string') return { ok: false, why: '폴더를 열 수 없어요.' };
+  const { known } = lastScan; // 그 사이 다시 검사하면 새 결과에는 적지 않는다
+  const res = await folder.listFolder(path.resolve(dir), folderCtx());
+  if (!res.ok) return res;
+  for (const i of res.items) {
+    peekSeen.add(i.path);
+    if (!i.isDir && !i.reason && !known.has(i.path)) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs });
+  }
+  const { hiddenPaths, ...out } = res;
+  const dirs = res.items.filter((i) => i.isDir);
+  mapLimit(dirs, 3, async (i) => {
+    const info = await dirInfo(i.path, () => known !== lastScan.known || !win);
+    if (known !== lastScan.known) return;
+    const why = i.reason || (info.library ? '안에 사진 · 음악 보관함이 들어 있어서 통째로는 지우지 않아요' : null);
+    if (!why) known.set(i.path, { size: info.size, mtimeMs: i.mtimeMs, isDir: true, newestMs: info.newestMs });
+    send('folder:kid', { dir: res.path, path: i.path, size: info.size, repo: info.repo, reason: why });
+  }).then(() => send('folder:kid', { dir: res.path, done: true }));
+  return out;
+});
+ipcMain.handle('folder:examine', async (_e, paths) => {
+  const res = await folder.examine(Array.isArray(paths) ? paths : [], folderCtx());
+  folderAsked = new Set(res.ok.map((x) => x.path));
+  for (const x of res.ok) lastScan.known.set(x.path, { size: x.size, mtimeMs: x.mtimeMs, isDir: x.isDir, ...(x.isDir ? { newestMs: x.newestMs } : null) });
+  return res;
 });
 
 ipcMain.handle('files:reveal', (_e, p) => {
-  if (typeof p === 'string' && (lastScan.known.has(p) || lastApps.has(p) || lastLeftovers.has(p))) shell.showItemInFolder(p);
+  if (typeof p === 'string' && (folderSeen.has(p) || peekSeen.has(p) || lastScan.known.has(p) || lastApps.has(p) || lastLeftovers.has(p))) shell.showItemInFolder(p);
   return true;
 });
 
 // 파일의 실제 모습: 사진·문서는 미리보기 그림, 그 밖에는 맥이 쓰는 파일 아이콘
 ipcMain.handle('files:thumb', async (_e, p, size) => {
-  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p))) return null;
-  const px = Math.min(640, Math.max(32, Number(size) || 72)); // 갤러리의 큰 미리보기는 더 크게
+  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p))) return null;
+  const px = Math.min(1280, Math.max(32, Number(size) || 72)); // 갤러리와 크게 보기에서는 더 크게
+  // 큰 그림은 사진 · 동영상이면 JPEG로 건네 훨씬 가볍게 한다 (투명한 부분이 있을 수 있는 종류는 그대로 PNG)
+  const url = (img) => (px > 400 && /\.(jpe?g|heic|heif|tiff?|mov|mp4|m4v|avi|mkv|webm|dng|cr2|cr3|nef|arw|raf|orf|rw2)$/i.test(p) ? `data:image/jpeg;base64,${img.toJPEG(84).toString('base64')}` : img.toDataURL());
   if (IS_MAC) {
     try {
       const img = await nativeImage.createThumbnailFromPath(p, { width: px, height: px });
-      if (!img.isEmpty()) return img.toDataURL();
+      if (!img.isEmpty()) return url(img);
     } catch { /* 미리보기를 만들 수 없는 종류 → 아이콘으로 */ }
   } else {
     const img = nativeImage.createFromPath(p); // 개발용 환경(리눅스)에서도 사진은 사진으로 보이게
-    if (!img.isEmpty()) return img.resize({ width: px }).toDataURL();
+    if (!img.isEmpty()) return url(img.resize({ width: Math.min(px, img.getSize().width) }));
   }
   try {
     const img = await app.getFileIcon(p, { size: px > 100 ? 'large' : 'normal' });
@@ -284,7 +355,7 @@ ipcMain.handle('files:thumb', async (_e, p, size) => {
 
 // 맥의 훑어보기(Quick Look)로 내용을 확인
 ipcMain.handle('files:preview', (_e, p) => {
-  if (typeof p !== 'string' || !lastScan.known.has(p) || !win) return false;
+  if (typeof p !== 'string' || !(lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p)) || !win) return false;
   if (IS_MAC) { win.previewFile(p); return true; }
   return false;
 });
@@ -332,22 +403,25 @@ ipcMain.handle('app:openAutomationSettings', async () => {
 // ---------- 파일 종류: 확장자로 찾기 ----------
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const koCollator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
+filter.nameKinds(filetypes.TYPE_GROUPS);
 let typedCache = null; // 같은 조건으로 다시 물으면 정렬을 또 하지 않는다
-function typedFiles({ exts, query, sort }) {
+function typedFiles({ exts, query, sort, filter: where }) {
   const list = (Array.isArray(exts) ? exts : []).filter((e) => typeof e === 'string' && filetypes.EXT_SET.has(e)).sort();
   const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
-  const key = JSON.stringify([list, q, sort || null]);
+  const cond = where && typeof where === 'object' ? { size: where.size, date: where.date, place: where.place, repo: !!where.repo } : null;
+  const key = JSON.stringify([list, q, sort || null, cond]);
+  const now = Date.now();
   if (typedCache && typedCache.key === key) return typedCache.files;
   let files = [];
   for (const e of list) {
     for (const f of lastScan.typeFiles.get(e) || []) {
-      if (!q || f.path.toLowerCase().includes(q)) files.push(f);
+      if ((!q || f.path.toLowerCase().includes(q)) && filter.passes(f, cond, HOME, now)) files.push(f);
     }
   }
   if (sort) {
     const dir = sort.dir > 0 ? 1 : -1;
     const by = sort.key === 'name' ? (a, b) => koCollator.compare(baseName(a.path), baseName(b.path))
-      : sort.key === 'kind' ? (a, b) => filetypes.extOf(a.path).localeCompare(filetypes.extOf(b.path)) || koCollator.compare(baseName(a.path), baseName(b.path))
+      : sort.key === 'kind' ? (a, b) => koCollator.compare(filter.kindOf(a.path), filter.kindOf(b.path)) || koCollator.compare(baseName(a.path), baseName(b.path))
         : sort.key === 'date' ? (a, b) => a.mtimeMs - b.mtimeMs : (a, b) => a.size - b.size;
     files = files.sort((a, b) => by(a, b) * dir);
   }
@@ -362,12 +436,17 @@ ipcMain.handle('types:list', (_e, o = {}) => {
   const limit = Math.min(5000, Math.max(1, Number(o.limit) || 100));
   const items = files.slice(0, limit);
   rememberTyped(items);
-  return { items, total: files.length, totalSize: files.reduce((n, f) => n + f.size, 0) };
+  return { items, total: files.length, totalSize: files.reduce((n, f) => n + f.size, 0), repos: files.some((f) => f.repo) };
 });
 ipcMain.handle('types:all', (_e, o = {}) => {
-  const files = typedFiles({ exts: o.exts, query: o.query, sort: null });
+  const files = typedFiles({ exts: o.exts, query: o.query, sort: null, filter: o.filter });
   rememberTyped(files);
   return files.map((f) => [f.path, f.size, f.repo ? 1 : 0]);
+});
+// 위치 필터에 보여줄 위치별 개수와, 프로젝트 폴더 안의 파일이 있는지
+ipcMain.handle('types:places', (_e, o = {}) => {
+  const files = typedFiles({ exts: o.exts, query: o.query, sort: null, filter: { ...(o.filter || {}), place: 'all' } });
+  return filter.countPlaces(files, HOME);
 });
 ipcMain.handle('types:summary', () => filetypes.summarize(lastScan.typeFiles));
 

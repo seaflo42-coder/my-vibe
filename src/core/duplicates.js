@@ -145,7 +145,7 @@ function copyScore(p) {
   return score;
 }
 function pickOriginal(files) {
-  // 작업 폴더(git 저장소) 안의 사본을 가장 먼저 남긴다
+  // 프로젝트 폴더(git 저장소) 안의 사본을 가장 먼저 남긴다
   return [...files].sort((a, b) =>
     (a.repo ? 0 : 1) - (b.repo ? 0 : 1) || copyScore(a.path) - copyScore(b.path) || a.mtimeMs - b.mtimeMs || a.path.length - b.path.length)[0];
 }

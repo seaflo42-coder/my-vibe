@@ -18,6 +18,11 @@
     <div id="toolbar" class="tb-left"></div>
     <!-- 보기 방식과 검색: 글자를 입력하는 동안 다시 그려지지 않도록 고정된 자리에 둔다 -->
     <div id="tbTools" class="tb-tools" hidden>
+      <div id="zoomBox" class="zoom" hidden>
+        <button id="zoomOut" class="ibtn" title="미리보기 작게" aria-label="미리보기 작게"></button>
+        <input id="zoom" type="range" min="0" max="100" step="1" title="끌어서 미리보기 크기 조절" aria-label="미리보기 크기">
+        <button id="zoomIn" class="ibtn" title="미리보기 크게" aria-label="미리보기 크게"></button>
+      </div>
       <div id="viewSeg" class="seg icons" role="group" aria-label="보기 방식"></div>
       <div id="searchBox" class="search">
         <button id="searchBtn" class="ibtn" title="검색 (⌘F)" aria-label="검색"></button>
@@ -26,12 +31,14 @@
       </div>
     </div>
   </header>
+  <!-- 정렬 · 필터와 고르기 · 휴지통 버튼: 목록을 내려도 늘 같은 자리에 있다 -->
+  <div id="cmdbar" class="cmdbar" hidden></div>
   <main id="main" tabindex="-1"></main>
-  <footer id="actionbar" class="actionbar" hidden></footer>
 </div>
 <div id="modalRoot"></div>
 <div id="toastRoot" aria-live="polite"></div>
 <script src="icons.js"></script>
+<script src="filter.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

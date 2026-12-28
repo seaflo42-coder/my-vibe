@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { runScan } = require('../src/core/scan');
 const { validateDeletion } = require('../src/core/safety');
@@ -553,4 +554,109 @@ test('비슷한 사진: 거의 같은 사진만 묶고, 다른 사진·단색 �
   heic.write('ispe', 80, 'latin1'); heic.writeUInt32BE(4032, 88); heic.writeUInt32BE(3024, 92);
   assert.deepStrictEqual(parseSize(heic), { w: 4032, h: 3024 });
   assert.strictEqual(parseSize(Buffer.alloc(100)), null);
+});
+
+test('필터: 크기 · 날짜 · 위치 · 프로젝트 조건', () => {
+  const F = require('../src/renderer/filter');
+  const home = '/Users/me'; const now = Date.now(); const DAY = 86400000;
+  const f = (p, size, days, repo) => ({ path: p, size, mtimeMs: now - days * DAY, ...(repo ? { repo: true } : null) });
+  const a = f(`${home}/Downloads/a.zip`, 2e9, 400);
+  const b = f(`${home}/Documents/x/b.psd`, 5e5, 3, true);
+  const ok = (x, v) => F.passes(x, { ...F.EMPTY, ...v }, home, now);
+  assert.ok(ok(a, {}) && ok(b, {}));
+  assert.ok(ok(a, { size: '1g' }) && !ok(b, { size: '1m' }) && ok(b, { size: 's1m' }) && !ok(a, { size: 's10m' }));
+  assert.ok(ok(a, { date: 'o365' }) && !ok(a, { date: 'd30' }) && ok(b, { date: 'd7' }) && !ok(b, { date: 'o180' }));
+  assert.ok(!ok({ ...a, mtimeMs: 0 }, { date: 'o365' }), '날짜를 모르면 날짜로 고르지 않음');
+  assert.ok(ok(a, { place: 'h:Downloads' }) && !ok(b, { place: 'h:Downloads' }));
+  assert.ok(ok(a, { repo: true }) && !ok(b, { repo: true }));
+  assert.strictEqual(F.placeOf('/Volumes/백업/a.zip', home), 'v:백업');
+  assert.strictEqual(F.placeOf(`${home}/Library/Mobile Documents/com~apple~CloudDocs/a`, home), 'icloud');
+  assert.strictEqual(F.placeLabel('h:Downloads'), '다운로드');
+  assert.ok(!F.isOn(F.EMPTY) && F.isOn({ ...F.EMPTY, repo: true }));
+  // 큰 쪽 조건이 있으면 작은 쪽 조건도, 최근 조건이 있으면 오래된 조건도 있다
+  assert.ok(F.SIZES.some((s) => s[3] === Infinity) && F.SIZES.some((s) => s[3] !== Infinity));
+  assert.ok(F.DATES.some((x) => x[3] === 'in') && F.DATES.some((x) => x[3] === 'out'));
+});
+
+test('폴더째 지우기: 기본 폴더 · 앱 자료 · 보관함은 막고, 나머지는 살펴본 뒤에만', async () => {
+  const { guard, listFolder, examine } = require('../src/core/folder');
+  const { validateDeletion } = require('../src/core/safety');
+  const h = '/Users/me';
+  const no = ['', '/Documents', '/Downloads', '/Desktop', '/Pictures', '/Library', '/Library/Caches/com.x', '/Library/Application Support/Foo', '/.ssh', '/.config/x', '/Applications/Foo.app',
+    '/Pictures/Photos Library.photoslibrary', '/Library/Mobile Documents/com~apple~CloudDocs', '/Library/Mobile Documents/com~apple~CloudDocs/Documents'];
+  for (const p of no) assert.ok(guard(h + p, { home: h }), `막아야 함: ${p}`);
+  for (const p of ['/System/x', '/Users/other/a', '/Applications/Foo.app', '/']) assert.ok(guard(p, { home: h }), `막아야 함: ${p}`);
+  assert.ok(guard('/Volumes/Disk', { home: h, roots: ['/Volumes/Disk'] }));
+  for (const p of ['/Documents/old', '/Downloads/thing', '/Projects', '/Library/Mobile Documents/com~apple~CloudDocs/작업']) assert.strictEqual(guard(h + p, { home: h }), null, p);
+  assert.strictEqual(guard('/Volumes/Disk/a', { home: h, roots: ['/Volumes/Disk'] }), null);
+
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'malkkeum-folder-')));
+  try {
+    const put = (rel, text) => { const p = path.join(home, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+    const a = put('Documents/old/a.bin', 'same'); const a2 = put('Documents/old/deep/a2.bin', 'same');
+    const b = put('Documents/old/b.bin', 'other'); const b2 = put('Downloads/b2.bin', 'other');
+    put('Documents/old/only.txt', 'only here'); put('Documents/old/.hidden', 'x'); put('Documents/keep.txt', 'keep');
+    put('Documents/shots/My.photoslibrary/p.jpg', 'p');
+    fs.symlinkSync(b2, path.join(home, 'Documents/old/link'));
+    const st = (p) => { const x = fs.statSync(p); return { path: p, size: x.size, mtimeMs: x.mtimeMs }; };
+    const dupGroups = [{ keep: a, files: [st(a), st(a2)] }, { keep: b2, files: [st(b), st(b2)] }];
+    const old = path.join(home, 'Documents/old');
+    const l = await listFolder(old, { home, dupGroups });
+    assert.deepStrictEqual(l.items.map((i) => i.name).sort(), ['a.bin', 'b.bin', 'deep', 'link', 'only.txt']);
+    assert.strictEqual(l.hidden, 1);
+    assert.ok(l.items.find((i) => i.name === 'link').reason, '바로가기는 고를 수 없음');
+    assert.deepStrictEqual(l.crumbs.map((c) => c.name).slice(1), ['Documents', 'old']);
+    assert.strictEqual((await listFolder('/etc', { home })).ok, false, '검사한 곳 밖은 열지 않음');
+    const x = await examine([old], { home, dupGroups });
+    assert.deepStrictEqual([x.files, x.copies, x.last, x.repo], [5, 1, 1, 0], '파일 수 · 다른 곳에 사본이 있는 수 · 남는 사본이 없는 묶음');
+    assert.strictEqual((await examine([path.join(home, 'Documents/shots')], { home })).ok.length, 0, '보관함을 품은 폴더는 막음');
+    assert.strictEqual((await examine([path.join(home, 'Documents')], { home })).ok.length, 0);
+    const known = new Map(x.ok.map((o) => [o.path, o]));
+    // 안내를 보고 확인한 폴더만, 그 안의 마지막 사본까지 지울 수 있다
+    assert.deepStrictEqual((await validateDeletion([old], { home, known, dupGroups })).ok, []);
+    assert.deepStrictEqual((await validateDeletion([old], { home, known, dupGroups, wholeOk: new Set([old]) })).ok, [old]);
+    // 살펴본 뒤에 새 파일이 생기면 지우지 않는다
+    put('Documents/old/new.txt', 'made after looking');
+    assert.deepStrictEqual((await validateDeletion([old], { home, known, dupGroups, wholeOk: new Set([old]) })).ok, []);
+    fs.mkdirSync(path.join(old, 'site/.git'), { recursive: true });
+    assert.strictEqual((await examine([old], { home, dupGroups })).repo, 1, '프로젝트를 품은 폴더는 알려 줌');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('폴더 펼치기: 추천에 나온 폴더 안은 고를 수 있고, 일부만 지운 뒤에도 남은 폴더를 지울 수 있다', async () => {
+  const { guard, listFolder } = require('../src/core/folder');
+  const { isRealPackage, dirInfo } = require('../src/core/walk');
+  const store = require('../src/core/store');
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'malkkeum-peek-')));
+  try {
+    const cache = path.join(home, 'Library/Caches/com.example.app');
+    fs.mkdirSync(path.join(cache, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(cache, 'a.bin'), 'aaaa'); fs.writeFileSync(path.join(cache, 'sub/b.bin'), 'bb');
+    const allow = (p) => p === cache || p.startsWith(cache + '/');
+    assert.ok(guard(path.join(cache, 'a.bin'), { home }), '추천에 없는 앱 자료는 막음');
+    assert.strictEqual(guard(path.join(cache, 'a.bin'), { home, allow }), null);
+    assert.ok(guard(path.join(home, 'Library'), { home, allow: () => true }), '기본 폴더는 어떤 경우에도 막음');
+    assert.ok(guard(path.join(home, 'Library/Application Support/MobileSync/Backup/id/file'), { home, allow: () => true }), '기기 백업은 일부만 지우지 못함');
+    assert.ok((await listFolder(cache, { home, allow })).items.every((i) => !i.reason));
+    // 이름만 .app으로 끝나는 보통 폴더는 앱이 아니다
+    assert.strictEqual(isRealPackage(cache), false);
+    fs.mkdirSync(path.join(home, 'Real.app/Contents'), { recursive: true });
+    assert.strictEqual(isRealPackage(path.join(home, 'Real.app')), true);
+    // Finder가 만드는 파일은 크기로 치지 않는다
+    const before = await dirInfo(cache);
+    fs.writeFileSync(path.join(cache, '.DS_Store'), 'x'.repeat(50));
+    const after = await dirInfo(cache);
+    assert.deepStrictEqual([after.size, after.count, after.ds], [before.size, before.count, 50]);
+    const st = fs.statSync(cache);
+    const known = new Map([[cache, { size: before.size, mtimeMs: st.mtimeMs, isDir: true, newestMs: before.newestMs }]]);
+    assert.deepStrictEqual((await validateDeletion([cache], { home, known })).ok, [cache], 'Finder로 열어 보기만 한 폴더는 바뀐 것으로 보지 않음');
+    // 앱을 껐다 켜도 줄어든 크기로 다시 맞춘다
+    const data = path.join(home, '.data');
+    const item = { path: cache, name: 'x', size: before.size, mtimeMs: st.mtimeMs, isDir: true };
+    await store.saveScan(data, { home, result: { roots: [home], groups: [], moreGroups: [], typeFiles: {}, categories: [{ id: 'caches', items: [item], total: before.size }], summary: {} }, at: Date.now() });
+    fs.rmSync(path.join(cache, 'a.bin'));
+    await store.noteRemoved(data, [path.join(cache, 'a.bin')]);
+    const back = await store.loadScan(data, home);
+    assert.strictEqual(back.result.categories.find((c) => c.id === 'caches').items[0].size, 2);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

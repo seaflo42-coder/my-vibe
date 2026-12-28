@@ -1,0 +1,603 @@
+'use strict';
+// 모든 탭이 같은 약속을 지키는지 하나씩 직접 눌러 확인한다.
+//   1. 정렬: 큰 순이 있으면 작은 순도 있고, 고르면 정말 그 순서가 된다
+//   2. 필터: 모든 선택지가 조건에 맞는 것만 보여주고, 지우면 처음으로 돌아온다
+//   3. 버튼: 어느 탭 · 어느 묶음이든, 고르기 전이든 후든 같은 자리에 있다
+//   4. 삭제: 지운 뒤에도 그 탭, 그 정렬 · 필터, 펼친 폴더, 보던 위치에 머문다
+//   5. 미리보기 크기 조절 막대 (사진 · 파일 종류)
+//   6. 말끔 안에서 폴더를 열어 보고, 몇 개만 또는 폴더째 옮기기
+//   7. 목록의 폴더 줄을 화살표로 펼쳐, 안에 든 것을 하나씩 고르기
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+
+const UNIT = { KB: 1e3, MB: 1e6, GB: 1e9 };
+const bytes = (t) => { const m = /([\d.,]+)\s*(KB|MB|GB)/.exec(t || ''); return m ? parseFloat(m[1].replace(/,/g, '')) * UNIT[m[2]] : null; };
+const day = (t) => { const m = /(\d{4})\.(\d{1,2})\.(\d{1,2})/.exec(t || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]).getTime() : 0; };
+const ko = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
+// 짝이 되는 순서. 한쪽만 있으면 안 된다
+const PAIRS = [['크기 큰 순', '크기 작은 순'], ['최신순', '오래된 순'], ['이름순 (가나다)', '이름 역순'], ['종류순', '종류 역순'], ['개수 많은 순', '개수 적은 순'], ['장수 많은 순', '장수 적은 순'], ['오래 안 쓴 순', '최근에 쓴 순']];
+const ORDER = {
+  '크기 큰 순': (a, b) => a.size >= b.size, '크기 작은 순': (a, b) => a.size <= b.size,
+  최신순: (a, b) => a.newest >= b.newest, '오래된 순': (a, b) => a.oldest <= b.oldest,
+  '이름순 (가나다)': (a, b) => ko.compare(a.name, b.name) <= 0, '이름 역순': (a, b) => ko.compare(a.name, b.name) >= 0,
+  종류순: (a, b) => ko.compare(a.kind, b.kind) <= 0, '종류 역순': (a, b) => ko.compare(a.kind, b.kind) >= 0,
+  '개수 많은 순': (a, b) => a.count >= b.count, '개수 적은 순': (a, b) => a.count <= b.count,
+  '장수 많은 순': (a, b) => a.count >= b.count, '장수 적은 순': (a, b) => a.count <= b.count,
+};
+const DAY = 24 * 3600 * 1000;
+const AGO = (n) => Date.now() - n * DAY;
+const SIZE_OK = { '1GB 이상': (s) => s >= 1e9, '100MB 이상': (s) => s >= 1e8, '10MB 이상': (s) => s >= 1e7, '1MB 이상': (s) => s >= 1e6, '10MB보다 작음': (s) => s <= 1e7, '1MB보다 작음': (s) => s <= 1e6 };
+const DATE_OK = { '최근 7일': (d) => d >= AGO(8), '최근 30일': (d) => d >= AGO(31), '최근 1년': (d) => d >= AGO(366), '6개월 넘음': (d) => d <= AGO(180), '1년 넘음': (d) => d <= AGO(365), '3년 넘음': (d) => d <= AGO(1095), '5년 넘음': (d) => d <= AGO(1825) };
+const FOLDER = { 데스크탑: 'Desktop', 문서: 'Documents', 다운로드: 'Downloads', 그림: 'Pictures', 동영상: 'Movies', 라이브러리: 'Library', 휴지통: '.Trash' };
+
+/** 서로 독립된 묶음. 앱을 따로 띄워 나란히 돌린다 */
+const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold'];
+
+async function checkTabs({ page, home, shot, settle, only }) {
+  page.setDefaultTimeout(15000);
+  const text = (sel) => page.locator(sel).innerText();
+  const label = async (id) => (await text(`[data-menu="${id}"]`)).trim();
+  const goTab = async (name) => { await page.click(`.nav-item:has-text("${name}")`); await page.waitForSelector('#cmdbar [data-menu="sort"]'); };
+  const where = () => text('.nav-item[aria-current="page"]');
+  /** 화면에 깨진 글자가 없고, 버튼이 잘리거나 밖으로 나가지 않았는지 */
+  const sound = async (what) => {
+    const bad = await page.evaluate(() => {
+      const out = [];
+      const m = /\[object[^\]]*\]|undefined|NaN|\bnull\b/.exec(document.body.innerText);
+      if (m) out.push(`깨진 글자 "${m[0]}"`);
+      const win = document.querySelector('.window').getBoundingClientRect();
+      const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
+      for (const [b, r] of boxes) {
+        if (r.right > win.right - 8 || r.left < win.left) out.push(`창 밖으로 나간 버튼: ${b.innerText}`);
+        if (r.height > 48) out.push(`두 줄로 접힌 버튼: ${b.innerText}`);
+        if (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1) out.push(`글자가 잘린 버튼: ${b.innerText}`);
+      }
+      // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
+      for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
+      const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
+      if (note && foot) out.push('알림이 폴더 화면의 버튼을 가림');
+      for (const row of document.querySelectorAll('.cmdrow, .gacts')) {
+        const k = [...row.children].filter((c) => c.offsetParent && c.getBoundingClientRect().width > 0).map((c) => c.getBoundingClientRect());
+        for (let i = 1; i < k.length; i++) if (k[i].left < k[i - 1].right - 1 && k[i].top < k[i - 1].bottom - 1) out.push(`겹친 버튼: ${row.className} ${i}`);
+      }
+      return out;
+    });
+    assert.deepStrictEqual(bad, [], what);
+  };
+  const openMenu = async (id) => { await page.click(`[data-menu="${id}"]`); await page.waitForSelector('.menu'); return (await page.locator('.menu .mlabel').allInnerTexts()).map((x) => x.trim()); };
+  const choose = async (id, name) => {
+    await openMenu(id);
+    await page.locator('.menu button').filter({ has: page.getByText(name, { exact: true }) }).click();
+    await page.waitForSelector('.menu', { state: 'detached' });
+    await page.waitForFunction(() => !document.querySelector('.typelist.loading'));
+    await new Promise((ok) => setTimeout(ok, 40));
+  };
+
+  // ---------- 탭마다 목록을 읽는 법 ----------
+  const rowsIn = (sel) => page.locator(sel).evaluateAll((els) => els.map((r) => ({ name: (r.querySelector('.name') || r).textContent, kind: (r.querySelector('.kind') || {}).textContent, d: (r.querySelector('.date') || {}).textContent, s: (r.querySelector('.size') || {}).textContent, path: r.querySelector('input').dataset.key })));
+  const plain = (r) => ({ name: r.name, kind: r.kind, size: bytes(r.s), newest: day(r.d), oldest: day(r.d), path: r.path, count: 1 });
+  const TABS = {
+    '중복 파일': {
+      read: async () => {
+        const g = await page.locator('.group').evaluateAll((els) => els.map((e) => ({ name: e.querySelector('.title').textContent, rows: [...e.querySelectorAll('label.row')].map((r) => ({ path: r.querySelector('input').dataset.key, kind: r.querySelector('.kind').textContent, d: r.querySelector('.date').textContent, s: r.querySelector('.size').textContent })) })));
+        return [g.map((x) => { const f = x.rows.map((r) => plain(r)); const t = f.map((y) => y.newest); return { name: x.name, kind: f[0].kind, size: f[0].size * (f.length - 1), newest: Math.max(...t), oldest: Math.max(...t), count: f.length, files: f }; })];
+      },
+      filters: ['date', 'size', 'place', 'kind'], group: true,
+    },
+    '정리 추천': {
+      read: async () => {
+        for (const shut = page.locator('.cat:not(.open) .cat-head'); await shut.count();) await shut.first().click();
+        const cats = await page.locator('.cat').evaluateAll((els) => els.map((e) => ({ name: e.querySelector('.t').firstChild.textContent, safety: e.querySelector('.tag').textContent, v: e.querySelector('.v').textContent, rows: [...e.querySelectorAll('label.row')].filter((r) => r.querySelector('.name')).map((r) => ({ name: r.querySelector('.name').textContent, path: r.querySelector('input').dataset.key, kind: r.querySelector('.kind').textContent, d: r.querySelector('.date').textContent, s: r.querySelector('.size').textContent })) })));
+        const safe = cats.map((c) => c.safety === '지워도 안전');
+        assert.ok(!safe.some((x, i) => x && i > 0 && !safe[i - 1]), '지워도 안전한 것이 먼저');
+        const lists = cats.map((c) => c.rows.map(plain)).filter((x) => x.length);
+        lists.cats = cats;
+        return lists;
+      },
+      filters: ['date', 'size', 'place', 'kind', 'safety'],
+    },
+    사진: {
+      read: async () => {
+        const g = await page.locator('.pgroup').evaluateAll((els) => els.map((e) => [...e.querySelectorAll('.pcard')].map((c) => ({ name: c.querySelector('.name').textContent, t: c.querySelector('.pmeta').innerText, path: c.querySelector('input').dataset.key, keep: !!c.querySelector('.keep:not(.repo)') }))));
+        return [g.map((x) => { const f = x.map((r) => ({ name: r.name, size: bytes(r.t), newest: day(r.t), path: r.path })); const s = f.map((y) => y.size); const t = f.map((y) => y.newest); return { name: (x.find((r) => r.keep) || x[0]).name, size: s.reduce((n, y) => n + y, 0) - Math.max(...s), newest: Math.max(...t), oldest: Math.min(...t), count: f.length, files: f }; })];
+      },
+      filters: ['date', 'size', 'place'], group: true,
+    },
+    '파일 종류': { read: async () => [(await rowsIn('.typelist label.row')).map(plain)], filters: ['date', 'size', 'place'] },
+    앱: {
+      read: async () => [(await page.locator('.applist .cell').evaluateAll((els) => els.map((e) => ({ name: e.querySelector('.t').firstChild.textContent, s: e.innerText })))).map((r) => ({ name: r.name, size: bytes(r.s) }))],
+      filters: [],
+    },
+  };
+
+  // 사진과 파일 종류는 목록이 나오게 준비해 둔다
+  await page.click('.nav-item:has-text("사진")');
+  await page.click('#photoBtn');
+  await page.waitForSelector('.pgroup', { timeout: 60000 });
+  await page.click('.seg [data-level="near"]');
+  await page.waitForFunction(() => document.querySelectorAll('.pgroup').length === 4);
+  await page.click('.nav-item:has-text("파일 종류")');
+  for (const x of ['psd', 'ai', 'eps', 'png', 'mov', 'mp4', 'zip', 'bin']) if (await page.locator(`.tchip[data-ext="${x}"]`).count()) await page.click(`.tchip[data-ext="${x}"]`);
+  await page.waitForFunction(() => document.querySelectorAll('.typelist label.row').length > 15);
+  await page.click('.nav-item:has-text("앱")');
+  await page.waitForSelector('.applist .cell', { timeout: 30000 });
+  await page.click('#cmdbar [data-appfilter="all"]');
+
+  const top = () => page.evaluate(() => document.getElementById('main').scrollTop);
+  const paths = () => page.locator('#main input[data-key]').evaluateAll((els) => els.map((e) => e.dataset.key));
+  /** 고른 것을 옮기고, 화면 · 순서 · 필터 · 나머지 목록이 그대로인지 본다 */
+  const removeAndStay = async (tab, target, clickTrash = () => page.click('#trashBtn')) => {
+    const before = { sort: await label('sort'), list: await paths() };
+    const box = page.locator(`#main input[data-key="${target}"]`);
+    if (!(await box.isChecked())) await box.click();
+    // 지우지 않을 이웃 줄이 화면의 어디에 있었는지
+    const sec = (p) => p.split('|')[0]; const at = before.list.indexOf(target);
+    const near = [before.list[at + 1], before.list[at - 1]].find((p) => p && sec(p) === sec(target)) || before.list[at + 1] || before.list[at - 1];
+    const yOf = (p) => page.locator(`#main input[data-key="${p}"]`).first().evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    await clickTrash();
+    await page.click('.modal .btn.primary');
+    await page.waitForSelector('.toast:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
+    assert.strictEqual(await where(), tab, `${tab}: 지운 뒤에도 같은 탭`);
+    assert.strictEqual(await label('sort'), before.sort, `${tab}: 순서가 그대로`);
+    await page.waitForFunction((p) => !document.querySelector(`#main input[data-key="${p}"]`), target);
+    const list = await paths();
+    assert.ok(!list.includes(target), `${tab}: 지운 것은 목록에서 사라짐`);
+    await sound(`${tab}: 지운 뒤`);
+    return { list, before, y: list.includes(near) ? await yOf(near) : null };
+  };
+  const mainBox = () => page.locator('#main').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; });
+
+  const pane = page.locator('.typelist');
+
+  // ---------- 1. 정렬 ----------
+  if (only === 'sort') {
+  for (const [tab, t] of Object.entries(TABS)) {
+    await goTab(tab);
+    const names = await openMenu('sort');
+    await sound(`${tab}: 정렬 목록`);
+    if (tab === '사진') { await settle(400); await shot('t1-sort-menu'); }
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('.menu').count(), 0, 'Esc로 닫힘');
+    for (const n of names) assert.ok(PAIRS.some((p) => p.includes(n)), `${tab}: 모르는 순서 "${n}"`);
+    for (const p of PAIRS) assert.strictEqual(names.includes(p[0]), names.includes(p[1]), `${tab}: "${p[0]}"과 "${p[1]}"은 함께 있어야 함`);
+    for (const must of ['크기 큰 순', '이름순 (가나다)', tab === '앱' ? '오래 안 쓴 순' : '최신순']) assert.ok(names.includes(must), `${tab}: "${must}"이 없음`);
+    for (const n of names) {
+      await choose('sort', n);
+      assert.strictEqual(await label('sort'), n, `${tab}: 고른 순서가 버튼에 보임`);
+      const lists = await t.read();
+      assert.ok(lists.some((l) => l.length > 1), `${tab}: 순서를 견줄 항목이 둘 이상`);
+      if (ORDER[n]) for (const l of lists) for (let i = 1; i < l.length; i++) assert.ok(ORDER[n](l[i - 1], l[i]), `${tab} · ${n}: ${JSON.stringify(l.map((x) => [x.name, x.size, x.newest, x.kind]))}`);
+    }
+    await choose('sort', names.includes('크기 큰 순') ? '크기 큰 순' : names[0]);
+  }
+
+  // ---------- 2. 필터 ----------
+  for (const [tab, t] of Object.entries(TABS)) {
+    await goTab(tab);
+    const flat = async () => (await t.read()).flat().map((x) => x.files || [x]);
+    const all = await flat();
+    for (const f of t.filters) {
+      const title = await label(`f-${f}`);
+      const names = (await openMenu(`f-${f}`)).filter((n) => n !== '전체');
+      await sound(`${tab}: ${title} 목록`);
+      await page.keyboard.press('Escape');
+      assert.ok(names.length > 0, `${tab}: ${title} 선택지가 있음`);
+      for (const n of names) {
+        await choose(`f-${f}`, n);
+        assert.strictEqual(await label(`f-${f}`), n, '고른 필터가 버튼에 보임');
+        await sound(`${tab}: ${title} = ${n}`);
+        const ok = { size: (x) => SIZE_OK[n](x.size), date: (x) => DATE_OK[n](x.newest), place: (x) => new RegExp(`/${(FOLDER[n] || n).replace('.', '\\.')}/`).test(x.path) }[f];
+        const now = await flat();
+        // 묶음은 조건에 맞는 파일이 하나라도 있으면 통째로 나온다
+        if (ok) {
+          for (const g of now) assert.ok(g.some(ok), `${tab} · ${title} ${n}: ${JSON.stringify(g)}`);
+          assert.strictEqual(now.length, all.filter((g) => g.some(ok)).length, `${tab} · ${title} ${n}: 빠뜨린 것이 없음`);
+        } else if (f === 'safety') assert.ok((await t.read()).cats.every((c) => c.safety === n), n);
+        else assert.ok(now.length > 0 && now.length <= all.length, `${tab} · ${title} ${n}`);
+        if (!now.length) assert.match(await text('#main'), /조건에 맞는/, '비었으면 까닭을 알려 줌');
+        // 한꺼번에 고르기는 지금 조건에 맞는 파일만
+        const btn = page.locator('#cmdbar .p-all');
+        if (ok && await btn.count() && await btn.isEnabled() && now.length) {
+          await btn.click();
+          await new Promise((r) => setTimeout(r, 40));
+          const got = await page.locator('#main input[data-key]:checked').evaluateAll((els) => els.map((e) => e.dataset.key));
+          const known = new Map(now.flat().map((x) => [x.path, x]));
+          for (const p of got) if (known.has(p)) assert.ok(ok(known.get(p)), `${tab} · ${title} ${n}: 조건 밖의 ${p}를 골랐음`);
+          if (await page.locator('#cmdbar .p-clear').isEnabled()) await page.click('#cmdbar .p-clear');
+        }
+      }
+      await page.click('#clearFilter');
+      assert.strictEqual(await label(`f-${f}`), title);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.strictEqual((await flat()).length, all.length, `${tab}: 필터를 지우면 처음으로`);
+    }
+    if (t.filters.length) assert.strictEqual(await page.locator('#hideRepo').count(), 1, `${tab}: 프로젝트 파일 숨기기 버튼은 늘 있음`);
+    if (t.filters.length && await page.locator('#hideRepo').isEnabled()) {
+      await page.click('#hideRepo');
+      assert.strictEqual(await page.locator('#hideRepo').getAttribute('aria-pressed'), 'true');
+      assert.ok((await flat()).length < all.length, `${tab}: 프로젝트 파일 숨기기`);
+      await page.click('#hideRepo');
+    }
+  }
+
+  }
+
+  // ---------- 3. 버튼 자리 ----------
+  if (only === 'place') {
+  const spots = () => page.evaluate(() => {
+    const at = (el) => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; };
+    const t = document.querySelector('#trashBtn').getBoundingClientRect();
+    return {
+      sort: at(document.querySelector('[data-menu="sort"]')), first: at(document.querySelector('#cmdbar .pick .btn')), trash: [Math.round(t.right), Math.round(t.top)],
+      buttons: [...document.querySelectorAll('#cmdbar .btn')].map((b) => b.dataset.cmd + at(b)),
+      groups: [...document.querySelectorAll('.gacts')].map((g) => [...g.children].map((b) => Math.round(b.getBoundingClientRect().left)).join()),
+      groupTop: [...document.querySelectorAll('.gacts')].map((g) => Math.round(g.getBoundingClientRect().top - g.closest('section').getBoundingClientRect().top)),
+    };
+  });
+  const seen = {};
+  for (const [tab, t] of Object.entries(TABS)) {
+    await goTab(tab);
+    if (tab === '앱') { assert.deepStrictEqual(await page.evaluate(() => { const r = document.querySelector('[data-menu="sort"]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }), seen['사진'].sort); continue; }
+    if (tab === '정리 추천') await t.read();
+    const before = await spots();
+    assert.ok(await page.locator('#trashBtn').isDisabled());
+    const boxes = page.locator('#main label.row input[data-key], #main .pcard input[data-key]');
+    await boxes.nth(1).click();
+    const after = await spots();
+    assert.deepStrictEqual(after, before, `${tab}: 고른 뒤에도 버튼 자리가 그대로`);
+    assert.ok(await page.locator('#trashBtn').isEnabled());
+    assert.match(await text('#cmdbar .info b'), /^1개 선택$/);
+    if (t.group) {
+      assert.strictEqual(new Set(before.groups).size, 1, `${tab}: 모든 묶음의 버튼이 같은 자리 ${before.groups}`);
+      assert.strictEqual(new Set(before.groupTop).size, 1, `${tab}: 모든 묶음의 버튼이 같은 높이 ${before.groupTop}`);
+    }
+    await sound(tab);
+    await page.click('#cmdbar .p-clear');
+    assert.deepStrictEqual(await spots(), before, `${tab}: 해제한 뒤에도 그대로`);
+    seen[tab] = before;
+  }
+  for (const k of ['sort', 'first', 'trash']) assert.strictEqual(new Set(Object.values(seen).map((x) => x[k].join())).size, 1, `탭을 옮겨도 ${k} 버튼이 같은 자리: ${JSON.stringify(Object.entries(seen).map(([n, x]) => [n, x[k]]))}`);
+  assert.strictEqual(seen['중복 파일'].groups[0].split(',')[0], seen['사진'].groups[0].split(',')[0], '중복과 사진의 묶음 버튼도 같은 자리에서 시작');
+  // 창이 좁거나 넓어도 깨지지 않는다
+  for (const [w, hh] of [[900, 620], [1040, 700], [1700, 1000]]) {
+    await page.setViewportSize({ width: w, height: hh });
+    for (const tab of Object.keys(TABS)) {
+      await goTab(tab);
+      const box = page.locator('#main label.row input[data-key], #main .pcard input[data-key]').first();
+      const pick = tab !== '앱' && await box.count();
+      if (pick) await box.click();
+      await sound(`${tab} ${w}×${hh}`);
+      await settle(350);
+      await shot(`t3-${w}-${Object.keys(TABS).indexOf(tab)}`);
+      if (pick) await page.click('#cmdbar .p-clear');
+    }
+  }
+
+  // ---------- 미리보기 크기 조절 ----------
+  await page.setViewportSize({ width: 1160, height: 800 });
+  const slider = page.locator('#zoom');
+  const drag = async (to) => { // 막대를 실제로 끌어서 옮긴다 (0 ~ 1)
+    const b = await slider.boundingBox(); const now = Number(await slider.inputValue()) / 100;
+    const x = (v) => b.x + 9 + (b.width - 18) * v;
+    await page.mouse.move(x(now), b.y + b.height / 2); await page.mouse.down();
+    await page.mouse.move(x((now + to) / 2), b.y + b.height / 2, { steps: 4 }); await page.mouse.move(x(to), b.y + b.height / 2, { steps: 6 }); await page.mouse.up();
+    await new Promise((ok) => setTimeout(ok, 120));
+  };
+  const cardW = () => page.locator('.pcard').first().evaluate((e) => Math.round(e.getBoundingClientRect().width));
+  for (const tab of ['중복 파일', '정리 추천', '앱']) { await goTab(tab); assert.ok(await page.locator('#zoomBox').isHidden(), `${tab}: 크기 조절 막대는 사진 · 파일 종류에만`); }
+  await goTab('사진');
+  const w0 = await cardW();
+  await page.locator('.pgroup').nth(2).evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  const topGroup = () => page.locator('.pgroup').evaluateAll((els) => { const t = document.getElementById('main').getBoundingClientRect().top; return els.findIndex((e) => e.getBoundingClientRect().bottom > t + 20); });
+  const g0 = await topGroup();
+  await drag(1);
+  assert.ok(await cardW() > w0 * 2, `크게: ${w0} → ${await cardW()}`);
+  assert.strictEqual(await topGroup(), g0, '키워도 보던 묶음이 화면에 남음');
+  await page.waitForFunction(() => { return [...document.querySelectorAll('.pcard img')].some((i) => i.naturalWidth >= 800); }, null, { timeout: 15000 });
+  await sound('사진 크게');
+  await settle(600);
+  await shot('t5-photos-big');
+  await drag(0);
+  assert.ok(await cardW() < w0, '작게');
+  await sound('사진 작게');
+  await settle(300);
+  await shot('t5-photos-small');
+  await page.click('#zoomIn');
+  await new Promise((ok) => setTimeout(ok, 80));
+  assert.strictEqual(await slider.inputValue(), '20');
+  await goTab('파일 종류');
+  assert.strictEqual(await page.locator('.typelist .pcard').count(), 0, '처음에는 목록');
+  const lines = await page.locator('.typelist label.row').count();
+  await drag(.45);
+  assert.strictEqual(await page.locator('.typelist .pcard').count(), lines, '키우면 모든 파일이 카드로');
+  await page.locator('.typelist .pcard .pshot').nth(1).click({ position: { x: 90, y: 60 } });
+  await page.locator('.typelist .pcard .pshot').nth(3).click({ position: { x: 90, y: 60 }, modifiers: ['Shift'] });
+  assert.ok(await page.locator('.typelist .pcard.picked').count() >= 2, '카드에서도 Shift로 한꺼번에');
+  await sound('파일 종류 크게');
+  await settle(600);
+  await shot('t5-types-big');
+  await page.click('#cmdbar .p-clear');
+  await drag(0);
+  assert.strictEqual(await page.locator('.typelist label.row').count(), lines, '맨 왼쪽이면 다시 목록');
+
+  }
+
+  // ---------- 4. 지운 뒤에도 그 자리 ----------
+  if (only === 'stay') {
+  await page.setViewportSize({ width: 1160, height: 620 });
+  // 정리 추천: 펼친 폴더와 필터, 보던 위치까지
+  await goTab('정리 추천');
+  await choose('sort', '크기 작은 순');
+  const open = page.locator('.cat', { hasText: '브라우저 임시 파일' });
+  if (!(await open.locator('.cat-body').count())) await open.locator('.cat-head').click();
+  const folders = await page.locator('.cat.open .t').evaluateAll((els) => els.map((e) => e.firstChild.textContent));
+  await open.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const y0 = await top();
+  assert.ok(y0 > 0, '목록을 내린 상태에서 확인');
+  const olds = await open.locator('input[data-key]').evaluateAll((els) => els.map((e) => e.dataset.key));
+  assert.strictEqual(olds.length, 2);
+  const folder = olds.find((p) => p.endsWith('com.apple.Safari')); // 파일이 아니라 폴더를 지운다
+  let r = await removeAndStay('정리 추천', folder);
+  assert.ok(Math.abs(await top() - y0) < 120, `보던 위치가 그대로 (${y0} → ${await top()})`);
+  let [t0, b0] = await mainBox();
+  assert.ok(r.y >= t0 && r.y <= b0, '남은 옆 항목이 계속 보임');
+  assert.deepStrictEqual(await page.locator('.cat.open .t').evaluateAll((els) => els.map((e) => e.firstChild.textContent)), folders, '펼친 폴더가 그대로');
+  await settle(500);
+  await shot('t4-reco-stay');
+  // 폴더 안의 마지막 항목까지 지워 그 폴더가 없어져도, 정리 추천에 머문다
+  r = await removeAndStay('정리 추천', olds.find((p) => p !== folder));
+  assert.strictEqual(await page.locator('.cat', { hasText: '브라우저 임시 파일' }).count(), 0);
+  // 필터를 켠 채로
+  await choose('f-safety', '지워도 안전');
+  r = await removeAndStay('정리 추천', (await paths()).find((p) => p.endsWith('app.log')));
+  assert.strictEqual(await label('f-safety'), '지워도 안전', '필터가 그대로');
+  // 알림에서 휴지통을 비워도 머문다
+  await page.click('.toast >> text=휴지통 비우기');
+  await page.click('.modal .btn:has-text("취소")');
+  assert.strictEqual(await where(), '정리 추천');
+
+  // 중복 파일: 묶음 버튼은 그 묶음에서 고른 것만 옮긴다
+  await goTab('중복 파일');
+  await page.click('#cmdbar .p-rec');
+  const total = parseInt(await text('#cmdbar .info b'), 10);
+  const g1 = page.locator('.group', { hasText: 'photo' }).first();
+  const mine = await g1.locator('input:checked').evaluateAll((els) => els.map((e) => e.dataset.key));
+  assert.strictEqual(await g1.locator('.g-trash').innerText(), `${mine.length}개 휴지통으로`);
+  await removeAndStay('중복 파일', mine[0], () => g1.locator('.g-trash').click());
+  assert.strictEqual(parseInt(await text('#cmdbar .info b'), 10), total - mine.length, '다른 묶음에서 고른 것은 그대로 남음');
+  // 계층 · 갤러리 보기에서도 보기 방식까지 그대로
+  await page.click('#cmdbar .p-clear');
+  await page.click('#viewSeg button:nth-child(2)');
+  await page.waitForSelector('.browser.columns');
+  await page.locator('.browser .col').first().locator('.crow', { hasText: 'report' }).click();
+  const second = (await paths()).find((p) => p.endsWith('report (2).bin'));
+  await page.locator(`#main input[data-key="${second}"]`).click();
+  await page.click('#trashBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForFunction((p) => !document.querySelector(`#main input[data-key="${p}"]`), second);
+  assert.strictEqual(await where(), '중복 파일');
+  assert.ok(await page.locator('.browser.columns').count(), '계층 보기에 머묾');
+  assert.ok((await text('.browser.columns')).includes('report.bin'), '보던 묶음에 머묾');
+  await settle(500);
+  await shot('t4-columns-stay');
+  await page.click('#viewSeg button:nth-child(1)');
+
+  // 사진: 아래쪽 묶음에서 한 장만 지운다. 모두 고르면 추천 사진까지 들어가고, 지우기 전에 알려 준다
+  await goTab('사진');
+  await choose('sort', '이름순 (가나다)');
+  const snow = page.locator('.pgroup', { hasText: 'snow-3.png' });
+  await snow.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  const y1 = await top();
+  const shotPath = await snow.locator('.pcard', { hasText: 'snow-3.png' }).locator('input').getAttribute('data-key');
+  await removeAndStay('사진', shotPath, () => snow.locator('.g-trash').click());
+  assert.ok(Math.abs(await top() - y1) < 40, `보던 위치가 그대로 (${y1} → ${await top()})`);
+  assert.strictEqual(await page.locator('.pgroup').count(), 4);
+  const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
+  await sea.locator('.g-all').click();
+  assert.strictEqual(await sea.locator('.pcard.picked').count(), 3, '추천 사진까지 모두 선택');
+  await sea.locator('.g-trash').click();
+  assert.match(await page.locator('.modal').innerText(), /한 장도 남지 않아요/);
+  await page.click('.modal .btn:has-text("취소")');
+  await sea.locator('.g-clear').click();
+  await page.click('#cmdbar .p-all');
+  await page.waitForSelector('.toast:has-text("프로젝트 파일")');
+  assert.strictEqual(await page.locator('.pcard.picked').count(), 5, '전체에서 모두 선택은 프로젝트 파일을 건너뜀');
+  await page.click('#cmdbar .p-clear');
+
+  // 파일 종류: 고른 확장자와 필터, 보던 위치까지
+  await goTab('파일 종류');
+  await choose('sort', '크기 작은 순');
+  await choose('f-size', '10MB보다 작음');
+  const chips = await page.locator('.tchip[aria-pressed="true"], .tchip.on').count();
+  const list = await paths();
+  // 같은 확장자가 여럿인 파일 가운데 아래쪽 것 (하나뿐인 확장자는 지우면 꼬리표도 함께 사라지는 것이 맞다)
+  const ext = (p) => p.slice(p.lastIndexOf('.'));
+  const low = list.slice(0, -3).reverse().find((p) => list.filter((q) => ext(q) === ext(p)).length > 2);
+  await page.locator(`#main input[data-key="${low}"]`).scrollIntoViewIfNeeded();
+  const y2 = await pane.evaluate((e) => e.scrollTop);
+  r = await removeAndStay('파일 종류', low);
+  assert.strictEqual(await label('f-size'), '10MB보다 작음');
+  assert.strictEqual(await page.locator('.tchip[aria-pressed="true"], .tchip.on').count(), chips, '고른 확장자가 그대로');
+  assert.ok(Math.abs(await pane.evaluate((e) => e.scrollTop) - y2) < 70, '보던 위치가 그대로');
+
+  // 앱: 지운 앱이 남긴 파일
+  await goTab('앱');
+  await page.locator('.leftovers input').first().click();
+  await page.click('#leftBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForSelector('.toast', { timeout: 30000 });
+  assert.strictEqual(await where(), '앱');
+  assert.ok(await page.locator('.applist .cell').count() >= 2);
+  }
+
+  // ---------- 6. 폴더 열어 보기 ----------
+  if (only === 'folder') {
+  await goTab('파일 종류');
+  const ai = page.locator('.typelist label.row', { hasText: 'logo.ai' });
+  await ai.scrollIntoViewIfNeeded();
+  const inView = () => pane.evaluate((e) => { const b = e.getBoundingClientRect(); return [...e.querySelectorAll('label.row')].filter((r) => { const x = r.getBoundingClientRect(); return x.top >= b.top - 4 && x.bottom <= b.bottom + 4; }).map((r) => r.querySelector('input').dataset.key); });
+  const seenBefore = (await inView()).filter((p) => !p.includes('/Documents/design/'));
+  await ai.hover();
+  assert.strictEqual(await ai.locator('[aria-label="Finder에서 보기"]').count(), 1, 'Finder로 여는 버튼은 그대로');
+  await ai.locator('[aria-label^="말끔에서"]').click();
+  await page.waitForSelector('.sheet');
+  assert.strictEqual(await text('.sheet h2'), 'design');
+  const inFolder = async () => (await page.locator('.sheet .name').allInnerTexts()).sort();
+  const had = await inFolder();
+  assert.deepStrictEqual(had, fs.readdirSync(path.join(home, 'Documents/design')).sort(), '폴더 안의 것이 모두 보임');
+  assert.match(await page.locator('.sheet .row.here').innerText(), /logo\.ai[\s\S]*방금 보던 항목/);
+  const folderSorts = await openMenu('fsort');
+  for (const p of PAIRS) assert.strictEqual(folderSorts.includes(p[0]), folderSorts.includes(p[1]));
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('.sheet').count(), '목록만 닫히고 폴더 화면은 남음');
+  await choose('fsort', '크기 작은 순');
+  assert.match(await page.locator('.sheet .name').first().innerText(), /icon\.eps/);
+  await sound('폴더 화면');
+  await settle(500);
+  await shot('t6-folder');
+  // Shift로 한꺼번에 고르기, 그리고 하나만 지우기
+  await page.locator('.sheet .row input').first().click();
+  await page.locator('.sheet .row input').last().click({ modifiers: ['Shift'] });
+  assert.strictEqual(await page.locator('.sheet .row.picked').count(), had.length);
+  await page.click('.sheet .fo-clear');
+  await page.locator('.sheet .row', { hasText: 'icon.eps' }).locator('input').click();
+  await page.click('#folderPickBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForFunction(() => document.querySelector('.sheet') && ![...document.querySelectorAll('.sheet .name')].some((n) => n.textContent === 'icon.eps'));
+  assert.ok(!fs.existsSync(path.join(home, 'Documents/design/icon.eps')));
+  assert.strictEqual(await text('.sheet h2'), 'design', '지운 뒤에도 그 폴더에 머묾');
+  // 위 폴더로: 맥의 기본 폴더는 통째로 지울 수 없고, 까닭이 적혀 있다
+  await page.click('.sheet .crumbs button:has-text("문서")');
+  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '문서');
+  await page.waitForFunction(() => !document.querySelector('.sheet .sub').textContent.includes('까지 쟀어요'));
+  assert.ok(await page.locator('#folderAllBtn').isDisabled());
+  assert.match(await text('.sheet .why'), /기본 폴더라 통째로는 지울 수 없어요/);
+  assert.ok(!(await text('.sheet-list')).includes('재는 중'));
+  // 폴더 화면 안에서도 폴더 줄을 펼친다
+  const nameX = () => page.locator('.sheet-list .row:not(.kid) .name').evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().left)))]);
+  assert.strictEqual((await nameX()).length, 1, '폴더와 파일의 이름이 나란히 섬');
+  await page.locator('.sheet .row', { hasText: 'design' }).locator('.twist').click();
+  await page.waitForSelector('.sheet .row.kid:has-text("logo.ai")');
+  await page.locator('.sheet .row.kid', { hasText: 'logo.ai' }).locator('input').click();
+  assert.match(await text('.sheet .info b'), /^1개 선택$/);
+  assert.ok(!/^0/.test(await text('.sheet .info span')), '펼친 파일의 용량도 더해짐');
+  await settle(400);
+  await shot('t6-folder-unfold');
+  await page.locator('.sheet .row', { hasText: 'design' }).first().locator('.twist').click();
+  await page.waitForSelector('.sheet .row:has-text("안에서 1개 선택")');
+  await page.click('.sheet .fo-clear');
+  await sound('문서 폴더');
+  await settle(500);
+  await shot('t6-folder-documents');
+  await page.click('.sheet .crumbs button:has-text("홈")');
+  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '홈');
+  assert.ok(await page.locator('.sheet .row', { hasText: 'Pictures' }).locator('input').isDisabled(), '기본 폴더는 고를 수도 없음');
+  assert.ok(await page.locator('#folderAllBtn').isDisabled());
+  // 다시 안으로 들어가 폴더째 지운다 (고를 수 없는 폴더도 두 번 누르면 열린다)
+  const enter = async (name) => { const b = await page.locator('.sheet .row', { hasText: name }).first().locator('.name').boundingBox(); await page.mouse.dblclick(b.x + 10, b.y + 6); };
+  await enter('Documents');
+  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '문서');
+  await enter('design');
+  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === 'design');
+  await page.click('#folderAllBtn');
+  await page.waitForSelector('.modal');
+  assert.match(await text('.modal'), /"design" 폴더를 통째로/);
+  assert.match(await text('.modal'), /똑같은 사본을 찾지 못한 파일이 \d+개/);
+  await settle(500);
+  await shot('t6-folder-confirm');
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('.sheet').count() && !(await page.locator('.modal').count()), 'Esc는 확인 창만 닫음');
+  await page.click('#folderAllBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForSelector('.sheet', { state: 'detached', timeout: 30000 });
+  assert.ok(!fs.existsSync(path.join(home, 'Documents/design')), '폴더가 통째로 옮겨짐');
+  assert.ok(fs.existsSync(path.join(home, 'Documents/report.bin')), '옆의 파일은 그대로');
+  assert.strictEqual(await where(), '파일 종류');
+  await page.waitForFunction(() => ![...document.querySelectorAll('.typelist .name')].some((n) => n.textContent === 'logo.ai'));
+  const seenAfter = await inView();
+  assert.ok(seenBefore.some((p) => seenAfter.includes(p)), '보던 줄이 계속 보임');
+  // 프로젝트 폴더는 알려 준다
+  await goTab('중복 파일');
+  const hero = page.locator('.group', { hasText: 'hero' }).locator('label.row', { hasText: 'assets' });
+  if (await hero.count()) {
+    await hero.hover();
+    await hero.locator('[aria-label^="말끔에서"]').click();
+    await page.waitForSelector('.sheet .why.warnt:has-text("프로젝트 폴더예요")');
+    await page.click('#folderAllBtn');
+    await page.waitForSelector('.modal .warnline:has-text("프로젝트")');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.locator('.sheet').count(), 0, 'Esc로 폴더 화면을 닫음');
+  }
+  }
+
+  // ---------- 7. 폴더 줄 펼치기 (정리 추천) ----------
+  if (only === 'unfold') {
+  await goTab('정리 추천');
+  if (await page.locator('#clearFilter').count()) await page.click('#clearFilter');
+  const cache = path.join(home, 'Library/Caches/com.example.app');
+  const inputOf = (p) => page.locator(`#main input[data-key$="${p}"]`);
+  for (let i = 0; i < 20 && !(await inputOf(cache).count()); i++) { const shut = page.locator('.cat:not(.open) .cat-head').first(); if (!(await shut.count())) break; await shut.click(); }
+  const rowOf = (p) => page.locator('#main label.row').filter({ has: page.locator(`input[data-key$="${p}"]`) });
+  const sizeOf = async (p) => bytes(await rowOf(p).locator('.size').innerText());
+  await rowOf(cache).scrollIntoViewIfNeeded();
+  const whole = await sizeOf(cache);
+  await rowOf(cache).locator('.twist').click();
+  await inputOf(`${cache}/previews`).waitFor();
+  assert.ok(await inputOf(`${cache}/data`).count(), '폴더 안의 파일이 바로 아래에 나옴');
+  await page.waitForFunction(() => !document.querySelector('#main').innerText.includes('재는 중'));
+  await rowOf(`${cache}/previews`).locator('.twist').click();
+  await inputOf(`${cache}/previews/one.bin`).waitFor();
+  await new Promise((ok) => setTimeout(ok, 350)); // 펼친 뒤 한 번 더 그려지는 것까지 기다린다
+  const indent = async (p) => rowOf(p).locator('.name').evaluate((e) => Math.round(e.getBoundingClientRect().left));
+  const steps = [await indent(cache), await indent(`${cache}/previews`), await indent(`${cache}/previews/one.bin`)];
+  assert.ok(steps[0] < steps[1] && steps[1] < steps[2], `안으로 들어갈수록 들여쓰기 ${steps}`);
+  await inputOf(`${cache}/previews/one.bin`).click();
+  assert.match(await text('#cmdbar .info'), /^1개 선택\s*70\dKB$/);
+  await settle(400);
+  await shot('t7-unfold');
+  // 접으면 안에서 고른 개수를 알려 준다
+  await rowOf(cache).locator('.twist').click();
+  assert.match(await rowOf(cache).innerText(), /안에서 1개 선택/);
+  await inputOf(cache).focus();
+  await page.keyboard.press('ArrowRight');
+  await inputOf(`${cache}/previews/one.bin`).waitFor();
+  // 폴더째 고르면 한 번만 세고, 그 안에서 하나를 끄면 나머지만 남는다
+  await inputOf(cache).click();
+  assert.match(await text('#cmdbar .info b'), /^1개 선택$/);
+  assert.ok(await inputOf(`${cache}/previews/two.bin`).isChecked(), '폴더를 고르면 안의 것도 고른 것으로 보임');
+  await inputOf(`${cache}/previews/two.bin`).click();
+  assert.match(await text('#cmdbar .info b'), /^2개 선택$/);
+  assert.deepStrictEqual([await inputOf(cache).isChecked(), await inputOf(`${cache}/data`).isChecked(), await inputOf(`${cache}/previews/one.bin`).isChecked(), await inputOf(`${cache}/previews/two.bin`).isChecked()], [false, true, true, false]);
+  await page.click('#cmdbar .p-clear');
+  // 안에서 하나만 지운다: 펼친 채 그 자리에 머물고, 폴더 용량이 줄어든다
+  await inputOf(`${cache}/previews/one.bin`).click();
+  const y4 = await top();
+  await page.click('#trashBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForFunction((p) => !document.querySelector(`#main input[data-key$="${p}"]`), `${cache}/previews/one.bin`);
+  assert.ok(!fs.existsSync(`${cache}/previews/one.bin`) && fs.existsSync(`${cache}/previews/two.bin`));
+  assert.ok(await inputOf(`${cache}/previews/two.bin`).count(), '펼친 채 그대로');
+  assert.ok(Math.abs(await top() - y4) < 60, '보던 위치가 그대로');
+  assert.ok(Math.abs(whole - 700000 - await sizeOf(cache)) < 60000, `폴더 용량이 줄어듦 ${whole} → ${await sizeOf(cache)}`);
+  // 일부를 지운 폴더도 이어서 통째로 지울 수 있다
+  await inputOf(cache).click();
+  await page.click('#trashBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForFunction((p) => !document.querySelector(`#main input[data-key$="${p}"]`), cache);
+  assert.ok(!fs.existsSync(cache), '남은 폴더째 지워짐');
+  assert.strictEqual(await page.locator('.modal').count(), 0);
+  assert.strictEqual(await where(), '정리 추천');
+  await sound('폴더 줄 펼치기');
+
+  await goTab('앱');
+  // 앱 이름으로 찾기
+  if (!(await page.locator('#searchBox.open').count())) await page.click('#searchBtn');
+  await page.fill('#searchInput', 'old');
+  await page.waitForFunction(() => document.querySelectorAll('.applist .cell').length === 1);
+  await page.click('#searchClear');
+  }
+}
+
+module.exports = { checkTabs, TAB_PARTS };
