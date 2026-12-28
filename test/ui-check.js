@@ -430,5 +430,7 @@ async function run(part) {
 }
 // 한 번에 네 개까지만 띄운다 (컴퓨터가 버거우면 기다리는 시간이 넘쳐 엉뚱하게 실패한다)
 const parts = (process.env.UI_PART || 'clean,more,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
-const work = async () => { while (parts.length) await run(parts.shift()); };
-Promise.all([1, 2, 3, 4].map(work)).catch((e) => { console.error(e); process.exit(1); });
+// 한 묶음이 실패해도 나머지는 끝까지 돌려, 무엇이 되고 무엇이 안 되는지 한 번에 알 수 있게 한다
+const failed = [];
+const work = async () => { while (parts.length) { const part = parts.shift(); try { await run(part); } catch (e) { failed.push(part); console.error(`UI 확인 실패 (${part})`, e); } } };
+Promise.all([1, 2, 3, 4].map(work)).then(() => { if (failed.length) { console.error(`실패한 묶음: ${failed.join(', ')}`); process.exit(1); } });

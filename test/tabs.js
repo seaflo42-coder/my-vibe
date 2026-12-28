@@ -501,7 +501,14 @@ async function checkTabs({ page, home, shot, settle, only }) {
   assert.ok(await page.locator('.sheet .row', { hasText: 'Pictures' }).locator('input').isDisabled(), '기본 폴더는 고를 수도 없음');
   assert.ok(await page.locator('#folderAllBtn').isDisabled());
   // 다시 안으로 들어가 폴더째 지운다 (고를 수 없는 폴더도 두 번 누르면 열린다)
-  const enter = async (name) => { const b = await page.locator('.sheet .row', { hasText: name }).first().locator('.name').boundingBox(); await page.mouse.dblclick(b.x + 10, b.y + 6); };
+  const enter = async (name) => {
+    // 용량을 다 재면 순서가 바뀌므로 그 뒤에, 찾기와 재기를 한 번에 한다 (사이에 다시 그려지면 자리를 알 수 없다)
+    await page.waitForFunction(() => !document.querySelector('.sheet .sub').textContent.includes('까지 쟀어요') && !document.querySelector('.sheet-list').innerText.includes('재는 중'));
+    await new Promise((ok) => setTimeout(ok, 350));
+    const at = await page.evaluate((n) => { const e = [...document.querySelectorAll('.sheet .row .name')].find((x) => x.textContent === n); const b = e && e.getBoundingClientRect(); return b && [b.x + 10, b.y + 6]; }, name);
+    assert.ok(at, `${name} 줄이 보임`);
+    await page.mouse.dblclick(...at);
+  };
   await enter('Documents');
   await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '문서');
   await enter('design');
