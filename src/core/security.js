@@ -8,7 +8,10 @@ const KNOWN_BAD = ['mackeeper', 'zeobit', 'genieo', 'vsearch', 'conduit', 'spigo
   'searchmine', 'weknow', 'chilltab', 'chill-tab', 'anysearch', 'tapufind', 'safefinder', 'searchbaron', 'searchmarquis',
   'mackeeperagent', 'macbooster', 'mac cleanup pro', 'maccleanuppro', 'smartmackeeper', 'mycouponsmart', 'operatormac', 'kuklorest'];
 
-const on = (text, re) => (text ? re.test(text) : null);
+// 잘 알려진 개발 도구가 홈 폴더에 만드는 숨김 폴더. 여기서 실행된다는 것만으로는 수상하지 않다
+const TOOL_DIRS = new Set(['.local', '.nvm', '.fnm', '.volta', '.asdf', '.mise', '.bun', '.deno', '.npm', '.npm-global', '.npm-packages', '.pnpm', '.yarn',
+  '.cargo', '.rustup', '.pyenv', '.rbenv', '.rvm', '.gem', '.jenv', '.sdkman', '.conda', '.miniconda3', '.go', '.pub-cache', '.dotnet',
+  '.claude', '.codex', '.cursor', '.vscode', '.gemini', '.ollama', '.lmstudio', '.docker', '.rd', '.orbstack', '.colima', '.homebrew', '.linuxbrew', '.nix-profile', '.pm2']);
 
 /** 명령 결과 글자를 켜짐(true)/꺼짐(false)/알 수 없음(null)으로 읽는다. */
 const parseGatekeeper = (t) => (t ? (/assessments enabled/i.test(t) ? true : /assessments disabled/i.test(t) ? false : null) : null);
@@ -39,10 +42,12 @@ function suspiciousLaunchItems(items) {
     const bad = KNOWN_BAD.find((k) => hay.includes(k));
     const p = String(it.program || '');
     let reason = null;
+    let level = 'bad';
+    const hidden = (p.replace(/^\/Users\/[^/]+\/Library\//, '/').match(/\/(\.[^/]+)(?=\/)/) || [])[1];
     if (bad) reason = '알려진 애드웨어·가짜 정리 프로그램의 이름과 같아요';
     else if (/^\/(private\/)?tmp\//.test(p) || /^\/Users\/Shared\//.test(p)) reason = '임시 폴더나 공유 폴더에 있는 프로그램을 실행해요';
-    else if (/\/\.[^/]+\//.test(p.replace(/^\/Users\/[^/]+\/Library\//, '/'))) reason = '숨김 폴더 안의 프로그램을 실행해요';
-    if (reason) out.push({ ...it, reason });
+    else if (hidden && !TOOL_DIRS.has(hidden)) { reason = '숨김 폴더 안의 프로그램을 실행해요. 직접 설치한 개발 도구라면 괜찮아요'; level = 'check'; }
+    if (reason) out.push({ ...it, reason, level });
   }
   return out;
 }
@@ -62,7 +67,8 @@ function securityChecks({ gatekeeper, sip, fileVault, firewall, profiles, suspic
       advice: sip ? '맥의 핵심 파일을 다른 프로그램이 바꾸지 못하게 막고 있어요.' : '꺼져 있으면 악성 프로그램이 시스템 파일을 바꿀 수 있어요.' });
   }
   if (suspicious) {
-    out.push({ id: 'launch', title: '수상한 자동 실행 항목', status: suspicious.length ? 'bad' : 'good',
+    // 이름이나 위치가 분명히 수상한 것과, 확인만 해 보면 되는 것(처음 보는 숨김 폴더)을 다르게 알린다
+    out.push({ id: 'launch', title: '수상한 자동 실행 항목', status: !suspicious.length ? 'good' : suspicious.some((s) => s.level !== 'check') ? 'bad' : 'warn',
       value: suspicious.length ? `${suspicious.length}개 발견` : '없음',
       advice: suspicious.length ? '아래 항목을 확인해 보세요. 설치한 기억이 없다면 끄는 것을 권해요.' : '알려진 애드웨어 이름이나 수상한 위치의 항목을 찾지 못했어요.',
       items: suspicious.map((s) => ({ name: s.name, detail: s.reason, path: s.path })) });

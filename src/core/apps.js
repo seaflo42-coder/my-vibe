@@ -46,32 +46,30 @@ async function findAppBundles(dirs) {
   return out;
 }
 
-/**
- * 앱 하나와 함께 지워도 되는 관련 파일 후보. 이름이 **정확히** 일치하는 것만 고른다.
- * (비슷한 이름까지 넓히면 다른 앱의 자료를 지울 수 있다)
- */
-function relatedCandidates(home, app) {
-  const lib = path.join(home, 'Library');
-  const out = [];
-  if (app.id) {
-    out.push(
-      path.join(lib, 'Caches', app.id), path.join(lib, 'Preferences', `${app.id}.plist`),
-      path.join(lib, 'Saved Application State', `${app.id}.savedState`), path.join(lib, 'Containers', app.id),
-      path.join(lib, 'HTTPStorages', app.id), path.join(lib, 'WebKit', app.id),
-      path.join(lib, 'Application Support', app.id), path.join(lib, 'Logs', app.id),
-    );
-  }
-  if (app.name && app.name.length >= 3) {
-    out.push(path.join(lib, 'Application Support', app.name), path.join(lib, 'Logs', app.name), path.join(lib, 'Caches', app.name));
-  }
-  return [...new Set(out)];
-}
-
 // 앱이 자료를 남기는 곳들 (사용자 라이브러리 기준)
 const RELATED_PLACES = ['Caches', 'Preferences', 'Containers', 'Application Scripts', 'HTTPStorages', 'WebKit',
   'Saved Application State', 'Application Support', 'Logs', 'Cookies', 'LaunchAgents'];
 // 이름에서 꼬리(.plist 등)를 떼어 앱 식별 이름과 견줄 수 있게 한다
 const stripTail = (n) => n.replace(/\.(plist|savedState|binarycookies)$/, '');
+
+// 앱 이름 뒤에 이런 말이 붙으면 도우미가 아니라 "다른 판(에디션)"의 앱이다.
+// 예: com.google.Chrome.canary(크롬 시험판), com.jetbrains.intellij.ce(무료판)
+const EDITIONS = new Set(['canary', 'beta', 'dev', 'nightly', 'alpha', 'preview', 'insiders', 'insider', 'eap', 'rc', 'stable', 'edge',
+  'ce', 'ee', 'edu', 'community', 'ultimate', 'enterprise', 'pro', 'lite', 'free', 'plus', 'premium', 'trial', 'demo', 'mas', 'setapp',
+  'next', 'legacy', 'classic', 'debug', 'staging', 'internal', 'developer', 'developeredition', 'esr', 'unstable', 'testing']);
+
+/**
+ * 항목 이름(id)이 앱(appId)에 딸린 도우미의 것인지. 형제 앱의 것이면 false.
+ *  - 설치된 다른 앱의 이름과 더 길게 맞으면 그 앱의 것이다
+ *  - 바로 뒤 마디가 판 이름이거나 숫자(버전)면 다른 앱으로 본다 — 확실하지 않으면 남겨 두는 쪽이 안전하다
+ */
+function belongsTo(id, appId, otherIds = []) {
+  const low = id.toLowerCase(); const app = appId.toLowerCase();
+  if (!low.startsWith(app + '.')) return false;
+  if (otherIds.some((o) => o && o.length > app.length && (low === o.toLowerCase() || low.startsWith(o.toLowerCase() + '.')))) return false;
+  const seg = low.slice(app.length + 1).split(/[.\-_]/)[0];
+  return !EDITIONS.has(seg) && !/^v?\d+$/.test(seg);
+}
 
 /** `codesign -dv` 결과에서 개발사 번호(TeamIdentifier)를 꺼낸다. 없으면 null. */
 function parseTeamId(text) {
@@ -82,16 +80,19 @@ function parseTeamId(text) {
 /**
  * 앱 하나와 함께 지워도 되는 관련 파일을, **왜 이 앱 것이라고 봤는지**와 함께 찾는다.
  *  - exact : 이름이 앱 식별 이름(또는 앱 이름)과 정확히 같음
- *  - prefix: 앱 식별 이름으로 시작함 (예: com.회사.앱.helper)
+ *  - prefix: 앱 식별 이름으로 시작함 (예: com.회사.앱.helper). 형제 앱(시험판·무료판 등)의 것은 뺀다
  *  - team  : 같은 개발사 묶음 보관함. 그 개발사의 다른 앱이 설치돼 있으면 건드리지 않는다
  *  - system: 시스템 전체에 설치된 것 (지울 때 맥이 암호를 물을 수 있음)
  * @param {object} o
  * @param {string} o.home
  * @param {{id:string|null,name:string,team?:string|null}} o.app
  * @param {string[]} [o.otherTeams] 설치된 다른 앱들의 개발사 번호
+ * @param {string[]} [o.otherIds]   설치된 다른 앱들의 식별 이름
  * @param {string} [o.systemLib]   시스템 라이브러리 위치 (시험할 때 바꿔 넣는다)
  */
-async function findRelated({ home, app, otherTeams = [], systemLib = '/Library' }) {
+async function findRelated({ home, app, otherTeams = [], otherIds = [], systemLib = '/Library' }) {
+  // 똑같은 앱이 다른 곳에 하나 더 설치돼 있으면 자료를 함께 쓰고 있으므로 아무것도 건드리지 않는다
+  if (app.id && otherIds.includes(app.id)) return [];
   const lib = path.join(home, 'Library');
   const found = new Map(); // 경로 → { path, why }
   const add = (p, why) => { if (!found.has(p)) found.set(p, { path: p, why }); };
@@ -102,7 +103,7 @@ async function findRelated({ home, app, otherTeams = [], systemLib = '/Library' 
       const id = stripTail(n);
       const p = path.join(lib, sub, n);
       if (app.id && id === app.id) add(p, 'exact');
-      else if (app.id && isBundleIdLike(app.id) && id.startsWith(app.id + '.')) add(p, 'prefix');
+      else if (app.id && isBundleIdLike(app.id) && belongsTo(id, app.id, otherIds)) add(p, 'prefix');
       else if (app.name && app.name.length >= 3 && n === app.name && ['Application Support', 'Logs', 'Caches'].includes(sub)) add(p, 'exact');
     }
   }
@@ -117,7 +118,7 @@ async function findRelated({ home, app, otherTeams = [], systemLib = '/Library' 
     for (const sub of ['LaunchAgents', 'LaunchDaemons', 'PrivilegedHelperTools']) {
       for (const n of await list(path.join(systemLib, sub))) {
         const id = stripTail(n);
-        if (id === app.id || id.startsWith(app.id + '.')) add(path.join(systemLib, sub, n), 'system');
+        if (id === app.id || belongsTo(id, app.id, otherIds)) add(path.join(systemLib, sub, n), 'system');
       }
     }
   }
@@ -172,4 +173,4 @@ function canRemoveApp(appPath, home, app) {
   return true;
 }
 
-module.exports = { findRelated, parseTeamId, parseInfoPlistXml, parseMdlsDate, isBundleIdLike, vendorOf, findAppBundles, relatedCandidates, findLeftovers, isUnused, canRemoveApp, UNUSED_DAYS };
+module.exports = { findRelated, parseTeamId, parseInfoPlistXml, parseMdlsDate, isBundleIdLike, vendorOf, findAppBundles, belongsTo, findLeftovers, isUnused, canRemoveApp, UNUSED_DAYS };

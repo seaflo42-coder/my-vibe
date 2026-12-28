@@ -26,6 +26,10 @@
     query: '',            // 검색어
     searchOpen: false,
     cur: { dups: {}, reco: {} }, // 계층 · 갤러리에서 지금 보고 있는 묶음과 항목
+    restoring: false,     // 지난 검사 결과를 불러오는 중
+    scannedAt: null,      // 지난 검사 결과를 보여줄 때, 그 검사를 한 시각 (방금 검사했으면 null)
+    update: null,         // 새 버전 { version }
+    moving: null,         // 휴지통으로 옮기는 중의 진행 { done, total }
   };
   const SAFE_HINT = '중복 사본, 설치 파일, 앱 임시 파일처럼 없어도 되는 것들이에요.';
 
@@ -87,6 +91,40 @@
     return { dir: tilde(p.slice(0, i) || '/'), name: p.slice(i + 1) };
   }
   const selTotal = () => { let n = 0; for (const v of S.selected.values()) n += v; return n; };
+  /** "모음에 든 것이거나, 모음에 든 폴더 안에 있는지" 알려 주는 함수. 부모 폴더를 거슬러 올라가며 찾아 수만 개여도 빠르다. */
+  function coveredFn(set) {
+    return (p) => {
+      if (set.has(p)) return true;
+      for (let i = p.lastIndexOf('/'); i > 0; i = p.lastIndexOf('/', i - 1)) if (set.has(p.slice(0, i))) return true;
+      return false;
+    };
+  }
+  /** 하나만 남기고 지웠을 때 실제로 늘어나는 용량. 원본과 공간을 나눠 쓰는 사본(clone 번호가 같은 것)은 한 덩어리로 센다. */
+  function realWaste(size, files) {
+    const ids = new Set(); let n = 0;
+    for (const f of files) { if (!f.clone) n++; else if (!ids.has(f.clone)) { ids.add(f.clone); n++; } }
+    return size * Math.max(0, n - 1);
+  }
+  /** 고른 것을 모두 지웠을 때 실제로 늘어나는 용량과, 공간을 나눠 써서 늘지 않는 사본 수 */
+  function selGain() {
+    let real = selTotal(); let shared = 0;
+    for (const g of S.result ? S.result.groups : []) {
+      const fam = new Map();
+      for (const f of g.files) if (f.clone) { const x = fam.get(f.clone) || { all: 0, sel: 0 }; x.all++; if (S.selected.has(f.path)) x.sel++; fam.set(f.clone, x); }
+      for (const x of fam.values()) {
+        if (x.all < 2 || !x.sel) continue;
+        const wasted = x.sel === x.all ? x.sel - 1 : x.sel;
+        real -= wasted * g.size; shared += wasted;
+      }
+    }
+    return { real: Math.max(0, real), shared };
+  }
+  function agoWord(ms) {
+    const min = Math.floor((Date.now() - ms) / 60000);
+    if (min < 60) return '조금 전';
+    if (min < 60 * 24) return `${Math.floor(min / 60)}시간 전`;
+    return `${nf.format(Math.floor(min / 1440))}일 전`;
+  }
 
   // ---------- 파일의 실제 모습 (미리보기 그림 · 맥 파일 아이콘) ----------
   const thumbCache = new Map(); // 경로 → data URL (없으면 null)
@@ -109,6 +147,7 @@
       let url = null;
       try { url = await api.thumb(path, Number(size)); } catch { /* 기본 아이콘 유지 */ }
       thumbCache.set(key, url);
+      if (thumbCache.size > 1500) thumbCache.delete(thumbCache.keys().next().value); // 오래된 그림부터 잊어 메모리가 끝없이 늘지 않게
     }
     if (el.isConnected) paintThumb(el, thumbCache.get(key));
   }
@@ -149,7 +188,7 @@
   // ---------- ① 검사 ----------
   async function startScan() {
     if (S.scanning || S.busy) return;
-    S.scanning = true; S.error = null; S.result = null; S.done = null; S.progress = { phase: 'walk', files: 0 };
+    S.scanning = true; S.restoring = false; S.scannedAt = null; S.error = null; S.result = null; S.done = null; resetPhotos(); S.progress = { phase: 'walk', files: 0 };
     S.selected.clear(); S.dupShown = 40; S.catShown = {}; S.view = 'home'; S.animate = true;
     thumbCache.clear(); S.cur = { dups: {}, reco: {} };
     if (S.query) { S.query = ''; $('searchInput').value = ''; $('searchBox').classList.remove('has-text'); }
@@ -164,16 +203,34 @@
   api.onScanProgress((p) => { if (S.scanning) { S.progress = p; renderProgress(); } });
   api.onScanDone((r) => {
     S.scanning = false; S.progress = null; S.animate = true;
-    if (r) {
-      S.result = r;
-      T.exts.clear(); T.key = null; T.items = []; T.limit = 100;
-      // 종류 이름: 디자인 파일(ai, psd 등)은 '이미지'가 아니라 '디자인 파일'로 부른다
-      for (const g of r.typeGroups || []) for (const e of g.exts) if (g.id === 'design' || !KIND_BY_EXT.has(e)) KIND_BY_EXT.set(e, g.kind);
-      S.openCats = new Set();
-    }
+    if (r) takeResult(r);
     refreshDisk();
     render();
   });
+  function takeResult(r) {
+    S.result = r;
+    T.exts.clear(); T.key = null; T.items = []; T.limit = 100;
+    // 종류 이름: 디자인 파일(ai, psd 등)은 '이미지'가 아니라 '디자인 파일'로 부른다
+    for (const g of r.typeGroups || []) for (const e of g.exts) if (g.id === 'design' || !KIND_BY_EXT.has(e)) KIND_BY_EXT.set(e, g.kind);
+    S.openCats = new Set();
+    resetPhotos();
+  }
+  /** 앱을 열 때: 지난 검사 결과가 있으면 다시 검사하지 않고 이어서 보여준다. */
+  async function restoreScan() {
+    S.restoring = true; render();
+    const saved = await api.restoreScan().catch(() => null);
+    if (!S.restoring) return; // 기다리는 사이 새 검사를 시작했다
+    S.restoring = false;
+    if (saved) {
+      takeResult(saved.result);
+      S.scannedAt = saved.at;
+      if (saved.minDupSize) S.minDupSize = saved.minDupSize;
+      S.roots = saved.customRoots || [];
+      recount();
+    }
+    S.animate = true;
+    render();
+  }
   api.onScanError((msg) => {
     S.scanning = false; S.progress = null; S.error = msg;
     render();
@@ -190,6 +247,7 @@
   }
   function selectDuplicates(rule) {
     for (const g of S.result.groups) {
+      if (!g.wasted) continue; // 모두 공간을 나눠 쓰는 사본이라 지워도 공간이 늘지 않는 묶음
       const keep = rule === 'newest' ? [...g.files].sort((a, b) => b.mtimeMs - a.mtimeMs)[0].path : g.keep;
       // 작업 폴더(git 저장소) 안의 파일은 자동으로 고르지 않는다
       for (const f of g.files) toggle(f.path, f.size, f.path !== keep && !f.repo);
@@ -214,6 +272,7 @@
     const src = new Map();
     for (const g of S.result.groups) for (const f of g.files) src.set(f.path, '중복 파일');
     for (const c of S.result.categories) for (const i of c.items) if (!src.has(i.path)) src.set(i.path, c.title);
+    for (const g of P.groups) for (const f of g.files) if (!src.has(f.path)) src.set(f.path, '비슷한 사진');
     const rows = new Map();
     for (const [p, size] of S.selected) {
       const k = src.get(p) || kindOf(p, false);
@@ -229,15 +288,17 @@
   async function trashSelected() {
     if (S.busy || !S.selected.size) return;
     const count = S.selected.size;
+    const gain = selGain();
     const ok = await modal({
       glyph: 'trash',
       title: `${nf.format(count)}개 항목, ${fmt(selTotal())}를 휴지통으로 옮길까요?`,
-      body: '바로 지워지지 않아요. 잘못 골랐다면 휴지통에서 다시 꺼낼 수 있어요.',
+      body: `바로 지워지지 않아요. 잘못 골랐다면 휴지통에서 다시 꺼낼 수 있어요.${gain.shared
+        ? ` 이 가운데 ${nf.format(gain.shared)}개는 원본과 공간을 나눠 쓰는 사본이라, 실제로 늘어나는 공간은 약 ${fmt(gain.real)}예요.` : ''}`,
       list: selectionBreakdown(),
       confirm: '휴지통으로 이동',
     });
     if (!ok) return;
-    S.busy = true; renderBar();
+    S.busy = true; S.moving = null; renderBar();
     const freeBefore = S.disk.free;
     let res;
     try {
@@ -245,7 +306,7 @@
     } catch {
       res = { trashed: [], failed: [], freed: 0, crashed: true };
     }
-    S.busy = false; endNotice();
+    S.busy = false; S.moving = null; endNotice();
     let stay = false;
     const gone = res.gone || [];
     applyTrashed(res.trashed, res.freed);
@@ -255,8 +316,8 @@
     if (res.trashed.length) {
       const prev = S.done && !S.done.emptied ? S.done : { count: 0, freed: 0, freeBefore };
       S.done = { count: prev.count + res.trashed.length, freed: prev.freed + res.freed, freeBefore: prev.freeBefore, emptied: false, freeAfter: null };
-      // 파일 종류 탭에서는 하던 자리에서 계속 고를 수 있게 그대로 둔다. 그 밖에는 저장공간 화면에서 결과를 보여준다
-      if (S.view === 'types') stay = true;
+      // 파일 종류 · 비슷한 사진 탭에서는 하던 자리에서 계속 고를 수 있게 그대로 둔다. 그 밖에는 저장공간 화면에서 결과를 보여준다
+      if (S.view === 'types' || S.view === 'photos') stay = true;
       else { S.view = 'home'; S.animate = true; }
     }
     render();
@@ -296,13 +357,14 @@
   }
   function applyTrashed(paths, freed) {
     if (!S.result || !paths.length) return;
-    const gone = new Set(paths);
-    const inGone = (p) => gone.has(p) || paths.some((d) => p.startsWith(d + '/'));
+    const inGone = coveredFn(new Set(paths));
     for (const p of [...S.selected.keys()]) if (inGone(p)) S.selected.delete(p);
     const r = S.result;
     r.groups = r.groups
-      .map((g) => { const files = g.files.filter((f) => !inGone(f.path)); return { ...g, files, wasted: g.size * (files.length - 1) }; })
+      .map((g) => { const files = g.files.filter((f) => !inGone(f.path)); return { ...g, files, wasted: realWaste(g.size, files) }; })
       .filter((g) => g.files.length > 1);
+    P.groups = P.groups.map((g) => ({ ...g, files: g.files.filter((f) => !inGone(f.path)) })).filter((g) => g.files.length > 1);
+    for (const g of P.groups) if (!g.files.some((f) => f.path === g.keep)) g.keep = g.files[0].path;
     for (const g of r.groups) if (!g.files.some((f) => f.path === g.keep)) g.keep = g.files[0].path;
     for (const c of r.categories) {
       c.items = c.items.filter((i) => !inGone(i.path));
@@ -365,7 +427,7 @@
     $('main').scrollTop = 0;
   }
   function renderSide() {
-    const items = [['home', '저장공간', 'disk'], ['dups', '중복 파일', 'copy'], ['reco', '정리 추천', 'spark'], ['types', '파일 종류', 'types'], ['apps', '앱', 'apps'], ['opt', '최적화', 'gauge']];
+    const items = [['home', '저장공간', 'disk'], ['dups', '중복 파일', 'copy'], ['reco', '정리 추천', 'spark'], ['photos', '사진', 'image'], ['types', '파일 종류', 'types'], ['apps', '앱', 'apps'], ['opt', '최적화', 'gauge']];
     $('nav').replaceChildren(...items.map(([id, label, ic]) =>
       h('button', { class: 'nav-item', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
         icon(ic), h('span', { class: 'label' }, label))));
@@ -394,6 +456,12 @@
         const n = Object.values(S.result.types).reduce((k, x) => k + x.count, 0);
         kids.push(h('span', { class: 'sub num' }, query() ? `"${S.query.trim()}" 검색 중` : `${nf.format(n)}개 찾음`));
       }
+    } else if (S.view === 'photos') {
+      kids.push(h('h1', {}, '비슷한 사진'));
+      if (P.state === 'done' && P.groups.length) kids.push(h('span', { class: 'sub num' }, `묶음 ${nf.format(P.groups.length)}개 · 사진 ${nf.format(P.looked)}장 비교`));
+      kids.push(h('span', { class: 'grow' }));
+      if (P.state === 'run') kids.push(h('button', { class: 'btn', onclick: cancelPhotos }, icon('stop'), '중단'));
+      else if (P.state === 'done') kids.push(h('button', { class: 'btn', onclick: startPhotos }, icon('again'), '다시 비교'));
     } else if (S.view === 'apps') {
       kids.push(h('h1', {}, '앱'), h('span', { class: 'grow' }),
         h('button', { class: 'btn', onclick: () => loadApps(true) }, icon('again'), '다시 확인'));
@@ -538,7 +606,8 @@
         h('div', { class: 'text' },
           h('h2', {}, '정리를 마쳤어요'),
           h('p', { class: 'num' }, dn.freeAfter == null ? '남은 공간을 다시 확인하고 있어요.'
-            : gained > 0 ? `사용 가능한 공간이 ${fmt(dn.freeBefore)}에서 ${fmt(dn.freeAfter)}로 늘었어요.`
+            : gained > 0 ? `사용 가능한 공간이 ${fmt(dn.freeBefore)}에서 ${fmt(dn.freeAfter)}로 늘었어요.${gained < dn.freed * 0.5
+              ? ' 지운 용량보다 적게 늘었다면 맥의 자동 백업이 지운 파일을 잠시 붙들고 있는 거예요. 보통 하루 안에 풀려요.' : ''}`
               : `항목 ${nf.format(dn.count)}개를 지웠어요. 맥이 공간을 반영하는 데 잠시 걸릴 수 있어요.`)),
         h('button', { class: 'btn', onclick: () => { S.done = null; render(); } }, '확인'));
     }
@@ -553,14 +622,24 @@
   function viewHome() {
     const r = S.scanning ? null : S.result;
     const out = [];
+    if (S.update) {
+      out.push(h('div', { class: 'banner note', id: 'updateBanner' }, icon('download'),
+        h('span', { class: 'grow' }, h('b', {}, `새 버전 ${S.update.version}이 나왔어요. `), '내려받기 페이지에서 새 설치 파일을 받아 덮어쓰면 돼요.'),
+        h('button', { class: 'btn small', onclick: () => api.openUpdate() }, '내려받기 페이지 열기'),
+        iconBtn('x', '이 버전은 그만 알리기', () => { try { localStorage.setItem('skipVersion', S.update.version); } catch { /* 다음에 또 알림 */ } S.update = null; renderMain(); })));
+    }
     if (S.done && !S.scanning) out.push(doneCard());
+    if (r && S.scannedAt) {
+      out.push(h('div', { class: 'banner note', id: 'restored' }, icon('clock'),
+        h('span', { class: 'grow num' }, h('b', {}, `${agoWord(S.scannedAt)}에 검사한 결과예요. `), '그 뒤에 생긴 파일은 들어 있지 않아요. 두 번째 검사부터는 바뀐 파일만 비교해서 더 빨라요.')));
+    }
 
     out.push(storageBox(S.scanning ? h('div', { class: 'progress', id: 'progress' }) : null));
 
     if (S.error) out.push(h('div', { class: 'banner' }, icon('alert'), h('span', { class: 'grow' }, `검사 중 문제가 생겼어요: ${S.error}`), h('button', { class: 'btn small', onclick: startScan }, '다시 시도')));
 
-    if (S.scanning) {
-      out.push(h('div', { class: 'caption' }, '정리할 수 있는 것', h('span', { class: 'side' }, '찾는 중이에요')),
+    if (S.scanning || S.restoring) {
+      out.push(h('div', { class: 'caption' }, '정리할 수 있는 것', h('span', { class: 'side' }, S.restoring ? '지난 검사 결과를 불러오고 있어요' : '찾는 중이에요')),
         h('div', { class: 'box' }, [0, 1, 2, 3].map(() => h('div', { class: 'skel' }, h('i'), h('i'), h('i')))));
     } else if (r) {
       const p = parts();
@@ -762,10 +841,7 @@
       .filter((s) => (query() ? s.items.length > 0 : true));
   }
   // 폴더를 고르면 그 안의 파일도 함께 사라지므로, "고른 것"에는 고른 폴더 안의 파일도 포함해서 따진다
-  function goneFn() {
-    const chosen = [...S.selected.keys()];
-    return (p) => S.selected.has(p) || chosen.some((k) => p.startsWith(k + '/'));
-  }
+  const goneFn = () => coveredFn(S.selected);
   /** 항목 하나를 고르거나 해제한다. 어느 보기에서든 이 함수 하나만 거친다. 거절되면 false. */
   function toggleItem(sec, it, on, quiet) {
     if (sec.group) {
@@ -853,8 +929,12 @@
           h('div', { class: 'group-head' },
             thumb(sec.thumbPath, false, 'lg'),
             h('div', { class: 'text' }, h('div', { class: 'title' }, sec.title), h('div', { class: 'sub num' }, sec.sub)),
-            h('span', { class: 'save num' + (picked ? ' on' : '') }, picked ? `${fmt(picked * sec.group.size)} 선택됨` : `${fmt(sec.total)} 절약 가능`)),
+            h('span', { class: 'save num' + (picked ? ' on' : ''), title: sec.total ? null : '맥은 파일을 복사할 때 내용을 새로 쓰지 않고 원본과 공간을 나눠 써요. 그런 사본은 지워도 공간이 늘지 않아요.' },
+              picked ? `${fmt(picked * sec.group.size)} 선택됨` : sec.total ? `${fmt(sec.total)} 절약 가능` : '원본과 공간을 나눠 써요 · 지워도 공간은 그대로')),
           sec.items.map((it) => fileRow(sec, it, gone(it.path), false))));
+      }
+      if (secs.length <= S.dupShown && S.result.summary.dupHidden > 0 && !query()) {
+        out.push(h('p', { class: 'foot num' }, `용량을 많이 차지하는 묶음부터 보여드렸어요. 나머지 ${nf.format(S.result.summary.dupHidden)}개 묶음은 여기를 정리하고 다시 검사하면 나타나요.`));
       }
       if (secs.length > S.dupShown) {
         out.push(h('div', { class: 'more' }, h('button', { class: 'btn', onclick: () => { S.dupShown += 60; renderMain(); } }, `묶음 ${nf.format(secs.length - S.dupShown)}개 더 보기`)));
@@ -1009,7 +1089,7 @@
 
   // ---------- 중복 파일 · 정리 추천 화면 ----------
   function viewBrowse(kind) {
-    if (S.scanning) return [emptyState('search', '검사하는 중이에요', '끝나면 여기에 결과가 나타나요.')];
+    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에 결과가 나타나요.')];
     if (!S.result) {
       return [kind === 'dups'
         ? emptyState('copy', '아직 검사하지 않았어요', '검사를 하면 내용이 완전히 같은 파일을 찾아드려요.', true)
@@ -1215,7 +1295,7 @@
         h('span', { class: 'tile ghost' }, icon('power')),
         h('div', { class: 'text' },
           h('div', { class: 't' }, it.name, h('span', { class: 'chipq' }, it.kind === 'login' ? '로그인할 때 열림' : it.scope === 'system' ? '뒤에서 실행 · 시스템 전체' : '뒤에서 실행'),
-            it.suspect && h('span', { class: 'state bad' }, h('i'), '수상함')),
+            it.suspect && h('span', { class: 'state ' + (it.suspectLevel === 'check' ? 'warn' : 'bad') }, h('i'), it.suspectLevel === 'check' ? '확인 필요' : '수상함')),
           h('div', { class: 'd', title: it.detail }, it.suspect ? `${it.suspect} · ${it.detail}` : it.detail)),
         it.scope === 'user' ? h('button', { class: 'btn small', onclick: () => disableStartup(it) }, '끄기')
           : h('button', { class: 'btn small plain', onclick: () => api.openLoginSettings() }, '설정에서 끄기')))));
@@ -1454,7 +1534,7 @@
   }
   function viewTypes() {
     T.panes = false;
-    if (S.scanning) return [emptyState('search', '검사하는 중이에요', '끝나면 여기에 결과가 나타나요.')];
+    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에 결과가 나타나요.')];
     if (!S.result) return [emptyState('types', '아직 검사하지 않았어요', '검사를 하면 확장자별로 파일을 찾아 드려요. 예: ai, psd, mov, zip', true)];
     const sum = S.result.types || {};
     const groups = (S.result.typeGroups || []).map((g) => ({ ...g, found: g.exts.filter((e) => sum[e]).sort((x, y) => sum[y].size - sum[x].size) })).filter((g) => g.found.length);
@@ -1517,6 +1597,126 @@
     return [h('div', { class: 'browser types' }, picker, list)];
   }
 
+  // ---------- 비슷한 사진 ----------
+  // 똑같지는 않지만 거의 같은 사진(이어서 찍은 것, 크기만 줄인 것 등)을 나란히 보여준다.
+  // 어느 것이 나은지는 사람만 알 수 있으므로, 전체를 한꺼번에 고르는 버튼은 일부러 두지 않는다.
+  const P = { state: 'idle', level: 'same', count: null, groups: [], frames: 0, looked: 0, prog: null, shown: 20 };
+  function resetPhotos() { Object.assign(P, { state: 'idle', count: null, groups: [], frames: 0, looked: 0, prog: null, shown: 20 }); }
+  function takePhotos(res) {
+    if (!res) return false;
+    Object.assign(P, { state: 'done', groups: res.groups, frames: res.frames, looked: res.looked, prog: null, shown: 20 });
+    S.animate = true;
+    return true;
+  }
+  async function startPhotos() {
+    if (P.state === 'run') return;
+    P.state = 'run'; P.prog = { done: 0, total: P.count || 0 }; P.groups = [];
+    renderMain();
+    const res = await api.photosScan(P.level).catch(() => null);
+    if (P.state !== 'run') return; // 중단했거나 새 검사를 시작했다
+    if (!takePhotos(res)) { P.state = 'idle'; toast('사진을 비교하지 못했어요. 다시 시도해 주세요.'); }
+    if (S.view === 'photos') renderMain();
+  }
+  async function cancelPhotos() {
+    P.state = 'idle'; P.prog = null;
+    renderMain();
+    await api.photosCancel();
+    toast('비교를 멈췄어요. 여기까지 살펴본 사진은 기억해 두었다가 다음에 이어서 해요.');
+  }
+  async function setPhotoLevel(level) {
+    if (P.level === level || P.state !== 'done') return;
+    P.level = level;
+    for (const g of P.groups) for (const f of g.files) S.selected.delete(f.path); // 묶음이 달라지므로 고른 것도 새로
+    renderMain(); renderBar();
+    if (takePhotos(await api.photosGroup(level).catch(() => null)) && S.view === 'photos') renderMain();
+  }
+  api.onPhotosProgress((p) => { if (P.state === 'run') { P.prog = p; if (S.view === 'photos') renderPhotoProgress(); } });
+  function renderPhotoProgress() {
+    const el = $('photoProgress');
+    if (!el || !P.prog) return;
+    const { done, total } = P.prog;
+    el.replaceChildren(
+      h('div', { class: 't num' }, done < total ? `사진 ${nf.format(done)} / ${nf.format(total)}장을 살펴봤어요` : '사진을 서로 견주고 있어요'),
+      h('div', { class: 'sub' }, '처음 한 번만 오래 걸려요. 다음부터는 새 사진만 살펴봐요.'),
+      h('div', { class: 'bar' + (done < total ? '' : ' indet'), role: 'progressbar' }, h('i', { style: done < total ? `transform:scaleX(${total ? done / total : 0})` : '' })));
+  }
+  function photoCard(g, f, on) {
+    const s = split(f.path);
+    const flip = () => { toggle(f.path, f.size, !S.selected.has(f.path)); render(); };
+    return h('label', { class: 'pcard' + (on ? ' picked' : ''), ondblclick: (e) => { e.preventDefault(); preview(f.path); } },
+      h('div', { class: 'pshot' }, thumb(f.path, false, 'ph', 360),
+        h('input', { type: 'checkbox', checked: on, 'aria-label': `${s.name} 선택`, onchange: flip }),
+        h('span', { class: 'pacts' }, iconBtn('eye', '미리보기', () => preview(f.path)), iconBtn('finder', 'Finder에서 보기', () => api.reveal(f.path)))),
+      h('div', { class: 'pmeta' },
+        h('div', { class: 'name', title: f.path }, s.name),
+        h('div', { class: 'd num' }, [f.w ? `${nf.format(f.w)}×${nf.format(f.h)}` : null, fmt(f.size), fmtDate(f.mtimeMs)].filter(Boolean).join(' · ')),
+        h('div', { class: 'd', title: s.dir }, s.dir),
+        !on && f.repo ? h('span', { class: 'keep repo' }, '작업 폴더 안 · 남김') : !on && f.path === g.keep ? h('span', { class: 'keep' }, '추천 · 남김') : null));
+  }
+  function viewPhotos() {
+    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에서 사진을 비교할 수 있어요.')];
+    if (!S.result) return [emptyState('image', '아직 검사하지 않았어요', '먼저 검사를 하면, 찾은 사진끼리 비교할 수 있어요.', true)];
+    const limits = '사진 앱 보관함 안의 사진과 100KB보다 작은 그림은 비교하지 않아요. 사진 앱에는 같은 일을 하는 "중복된 항목" 앨범이 따로 있어요.';
+    if (P.state === 'idle') {
+      if (P.count == null) { api.photosCount().then((n) => { P.count = n; if (S.view === 'photos' && P.state === 'idle') renderMain(); }).catch(() => {}); }
+      if (P.count === 0) return [emptyState('image', '비교할 사진이 없어요', limits)];
+      return [h('section', { class: 'box' }, h('div', { class: 'tier' },
+        h('div', { class: 'text' },
+          h('h2', {}, '거의 똑같은 사진을 찾아볼게요'),
+          h('p', { class: 'num' }, `${P.count == null ? '사진을' : `사진 ${nf.format(P.count)}장을`} 서로 견줘서 이어서 찍은 사진, 크기만 줄인 사진을 나란히 보여드려요. 사진은 이 맥 밖으로 나가지 않아요.`)),
+        h('button', { class: 'btn primary big', id: 'photoBtn', onclick: startPhotos }, icon('image'), '비교 시작'))),
+      h('p', { class: 'foot' }, limits)];
+    }
+    if (P.state === 'run') { queueMicrotask(renderPhotoProgress); return [h('div', { class: 'box' }, h('div', { class: 'progress solo', id: 'photoProgress' })), h('p', { class: 'foot' }, limits)]; }
+
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '얼마나 비슷한 것까지' }, [['same', '거의 똑같은 것만'], ['near', '비슷한 것까지']].map(([v, l]) =>
+      h('button', { 'aria-pressed': String(P.level === v), 'data-level': v, onclick: () => setPhotoLevel(v) }, l)));
+    const out = [h('div', { class: 'leadrow' }, h('p', { class: 'lead' }, '똑같은 파일은 아니지만 거의 같아 보이는 사진이에요. 눈으로 보고 남길 사진을 정하세요. 두 번 누르면 크게 볼 수 있어요.'), h('div', { class: 'actions-row' }, seg))];
+    const frames = P.frames > 0 && h('p', { class: 'foot num' }, `서른 장 넘게 이어지는 그림 ${nf.format(P.frames)}장은 영상 프레임 같은 연속 이미지로 보여서 뺐어요.`);
+    if (!P.groups.length) {
+      return [...out, emptyState('done', '비슷한 사진이 없어요', P.level === 'same' ? '"비슷한 것까지"를 누르면 조금 더 다른 사진도 찾아봐요.' : `사진 ${nf.format(P.looked)}장을 비교했어요.`), frames];
+    }
+    for (const g of P.groups.slice(0, P.shown)) {
+      const picked = g.files.filter((f) => S.selected.has(f.path));
+      const rest = g.files.filter((f) => f.path !== g.keep && !f.repo);
+      const done = rest.length > 0 && rest.every((f) => S.selected.has(f.path)) && !S.selected.has(g.keep);
+      out.push(h('section', { class: 'box pgroup' },
+        h('div', { class: 'group-head' },
+          h('div', { class: 'text' }, h('div', { class: 'title num' }, `비슷한 사진 ${nf.format(g.files.length)}장`),
+            h('div', { class: 'sub num' }, picked.length === g.files.length ? h('span', { class: 'warnt' }, '이 묶음의 사진이 모두 지워져요')
+              : picked.length ? `${nf.format(picked.length)}장 · ${fmt(picked.reduce((n, f) => n + f.size, 0))} 선택됨` : `한 장만 남기면 ${fmt(g.files.reduce((n, f) => n + (f.path === g.keep ? 0 : f.size), 0))} 절약`)),
+          rest.length > 0 && h('button', { class: 'btn small', onclick: () => {
+            for (const f of g.files) toggle(f.path, f.size, !done && f.path !== g.keep && !f.repo);
+            render();
+          } }, done ? '선택 해제' : '추천 한 장만 남기기')),
+        h('div', { class: 'pgrid' }, g.files.map((f) => photoCard(g, f, S.selected.has(f.path))))));
+    }
+    if (P.groups.length > P.shown) out.push(h('div', { class: 'more' }, h('button', { class: 'btn', onclick: () => { P.shown += 40; renderMain(); } }, `묶음 ${nf.format(P.groups.length - P.shown)}개 더 보기`)));
+    out.push(frames, h('p', { class: 'foot' }, limits));
+    return out;
+  }
+
+  // ---------- 새 버전 확인 ----------
+  async function checkUpdate(manual) {
+    const r = await api.checkUpdate().catch(() => ({ state: 'unknown' }));
+    if (r.state === 'new') {
+      let skip = null;
+      try { skip = localStorage.getItem('skipVersion'); } catch { /* 없음 */ }
+      if (!manual && skip === r.version) return;
+      S.update = r;
+      if (S.view === 'home') renderMain();
+    }
+    if (!manual) return; // 자동 확인은 새 버전이 있을 때만 조용히 알린다
+    const open = r.state === 'latest'
+      ? await modal({ glyph: 'check', tone: 'ok', title: '가장 최신 버전이에요', body: `지금 쓰고 있는 버전은 ${r.current}이에요.`, confirm: '확인', cancel: null }) && false
+      : await modal({
+        glyph: 'download', title: r.state === 'new' ? `새 버전 ${r.version}이 나왔어요` : '새 버전을 확인하지 못했어요',
+        body: r.state === 'new' ? `지금 쓰고 있는 버전은 ${r.current}이에요. 내려받기 페이지에서 새 설치 파일을 받아 덮어쓰면 돼요.` : '인터넷 연결을 확인하거나, 내려받기 페이지를 직접 열어 확인해 주세요.',
+        confirm: '내려받기 페이지 열기', cancel: '닫기',
+      });
+    if (open) api.openUpdate();
+  }
+
   // ---------- 그리기: 전체 ----------
   function renderMain() {
     const main = $('main');
@@ -1525,7 +1725,7 @@
     const scrolls = {};
     for (const el of main.querySelectorAll('[data-scroll]')) scrolls[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
     NAV = null;
-    const kids = S.view === 'home' ? viewHome() : S.view === 'opt' ? viewOptimize() : S.view === 'apps' ? viewApps() : S.view === 'types' ? viewTypes() : viewBrowse(S.view);
+    const kids = S.view === 'home' ? viewHome() : S.view === 'opt' ? viewOptimize() : S.view === 'apps' ? viewApps() : S.view === 'types' ? viewTypes() : S.view === 'photos' ? viewPhotos() : viewBrowse(S.view);
     watchOptimize();
     // 계층 · 갤러리 보기와 파일 종류 탭은 칸마다 따로 스크롤한다
     const fill = (browsing() && S.view !== 'types' && S.mode !== 'list' && !!NAV) || (S.view === 'types' && !!T.panes); // 계층 · 갤러리는 칸마다 따로 스크롤한다
@@ -1543,15 +1743,17 @@
     renderToolbar();
     renderProgress();
   }
+  if (api.onTrashProgress) api.onTrashProgress((p) => { if (S.busy) { S.moving = p; renderBar(); } });
   function renderBar() {
     const bar = $('actionbar');
     const n = S.selected.size;
     bar.hidden = n === 0;
     if (!n) return;
+    const gain = selGain();
     bar.replaceChildren(
-      h('div', { class: 'info num' }, h('b', {}, `${nf.format(n)}개 선택`), h('span', {}, fmt(selTotal()))),
+      h('div', { class: 'info num' }, h('b', {}, `${nf.format(n)}개 선택`), h('span', {}, gain.shared ? `실제 확보 약 ${fmt(gain.real)}` : fmt(gain.real))),
       h('button', { class: 'btn plain', disabled: S.busy, onclick: () => { S.selected.clear(); render(); } }, '선택 해제'),
-      h('button', { class: 'btn primary', id: 'trashBtn', disabled: S.busy, onclick: trashSelected }, icon('trash'), S.busy ? '옮기는 중…' : '휴지통으로 이동'));
+      h('button', { class: 'btn primary', id: 'trashBtn', disabled: S.busy, onclick: trashSelected }, icon('trash'), S.busy ? (S.moving && S.moving.total > 20 ? `옮기는 중 ${nf.format(S.moving.done)} / ${nf.format(S.moving.total)}` : '옮기는 중…') : '휴지통으로 이동'));
   }
   function render() { renderSide(); renderMain(); renderBar(); }
 
@@ -1565,10 +1767,12 @@
   if (api.onAccent) api.onAccent(applyAccent);
   if (api.onMenuScan) api.onMenuScan(startScan);
   if (api.onMenuTrash) api.onMenuTrash(trashSelected);
+  if (api.onMenuUpdate) api.onMenuUpdate(() => checkUpdate(true));
   if (api.onMenuFind) api.onMenuFind(() => { if (browsing()) openSearch(true); });
   try { const v = JSON.parse(localStorage.getItem('sort')); if (v && SORT_COLS.some(([k]) => k === v.key)) S.sort = { key: v.key, dir: v.dir > 0 ? 1 : -1 }; } catch { /* 기본값 사용 */ }
   try { const m = localStorage.getItem('mode'); if (['list', 'columns', 'gallery'].includes(m)) S.mode = m; } catch { /* 기본값 사용 */ }
   setupTools();
-  render();
   refreshDisk();
+  restoreScan();
+  checkUpdate(false);
 })();

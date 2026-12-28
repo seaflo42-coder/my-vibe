@@ -71,7 +71,8 @@ test('정리 추천이 올바른 묶음으로 나온다', () => {
   assert.ok(by.browsers.items.every((i) => !i.path.includes('Bookmarks')));
   assert.strictEqual(by.browsers.safety, 'safe');
   assert.deepStrictEqual(by.mailDownloads.items.map((i) => i.name), ['A1B2']);
-  assert.deepStrictEqual(by.oldDownloads.items.map((i) => i.name), ['old-thing.zip']);
+  // 오래된 다운로드: 저장소 폴더에는 표시를 붙이고, 안쪽에 최근에 고친 파일이 있는 폴더는 넣지 않는다
+  assert.deepStrictEqual(by.oldDownloads.items.map((i) => `${i.name}${i.repo ? ' (저장소)' : ''}`).sort(), ['old-repo (저장소)', 'old-thing.zip']);
   assert.deepStrictEqual(by.large.items.map((i) => i.name), ['big.mov']);
   assert.strictEqual(by.caches.safety, 'safe');
   assert.strictEqual(by.large.safety, 'review');
@@ -151,6 +152,54 @@ test('안전 검사: 사본이 하나만 남은 묶음은 더 이상 막지 않�
   assert.deepStrictEqual((await validateDeletion([a], { home, roots: [home], known, dupGroups: groups })).rejected, []);
   assert.deepStrictEqual((await validateDeletion([path.dirname(a)], { home, roots: [home], known, dupGroups: groups })).rejected, []);
   fs2.rmSync(path.dirname(a), { recursive: true });
+});
+
+test('안전 검사: 남기기로 한 파일이 검사 뒤에 바뀌면, 예전 내용이 담긴 사본을 하나 남긴다', async () => {
+  const dir = path.join(home, 'Documents/changed');
+  const [keep, copy, copy2] = ['plan.bin', 'plan copy.bin', 'plan copy 2.bin'].map((n) => path.join(dir, n));
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of [keep, copy, copy2]) fs.writeFileSync(f, 'same content');
+  const slim = (f) => { const s = fs.lstatSync(f); return { path: f, size: s.size, mtimeMs: s.mtimeMs }; };
+  const files = [keep, copy, copy2].map(slim);
+  const c = { home, roots: [home], known: new Map(files.map((f) => [f.path, f])), dupGroups: [{ keep, files }] };
+  assert.strictEqual((await validateDeletion([copy, copy2], c)).ok.length, 2, '바뀌지 않았으면 사본을 모두 지울 수 있음');
+  fs.writeFileSync(keep, '완전히 다른 내용');
+  const r = await validateDeletion([copy, copy2], c);
+  assert.strictEqual(r.ok.length, 1);
+  assert.match(r.rejected[0].reason, /바뀌어서/);
+  // 바뀐 파일 말고도 그대로인 사본이 남아 있으면 막지 않는다
+  assert.deepStrictEqual((await validateDeletion([copy2], c)).ok, [copy2]);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('안전 검사: 오래된 폴더로 추천된 뒤 안에 새 파일이 생기면 지우지 않는다', async () => {
+  const { dirInfo } = require('../src/core/walk');
+  const dir = path.join(home, 'Downloads/old-project');
+  fs.mkdirSync(path.join(dir, 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'deep/a.txt'), 'old');
+  const info = await dirInfo(dir);
+  const c = { home, roots: [home], known: new Map([[dir, { size: info.size, mtimeMs: 0, isDir: true, newestMs: info.newestMs }]]), dupGroups: [] };
+  assert.deepStrictEqual((await validateDeletion([dir], c)).ok, [dir]);
+  fs.writeFileSync(path.join(dir, 'deep/new.txt'), 'today');
+  assert.match((await validateDeletion([dir], c)).rejected[0].reason, /바뀌었/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('안전 검사: 수만 개를 한꺼번에 골라도 금방 끝난다', async () => {
+  const dir = path.join(home, 'Pictures/many');
+  const known = new Map();
+  for (let d = 0; d < 20; d++) fs.mkdirSync(path.join(dir, `d${d}`), { recursive: true });
+  for (let i = 0; i < 10000; i++) {
+    const p = path.join(dir, `d${i % 20}`, `image_${i}.png`);
+    fs.writeFileSync(p, 'x');
+    const s = fs.lstatSync(p);
+    known.set(p, { size: s.size, mtimeMs: s.mtimeMs });
+  }
+  const t = Date.now();
+  const r = await validateDeletion([...known.keys()], { home, roots: [home], known, dupGroups: [] });
+  assert.strictEqual(r.ok.length, 10000);
+  assert.ok(Date.now() - t < 10000, `${Date.now() - t}ms 걸림 (예전 방식으로는 몇 분)`);
+  fs.rmSync(dir, { recursive: true });
 });
 
 test('안전 검사: 검사 뒤에 바뀐 파일은 지우지 않는다', async () => {
@@ -270,6 +319,19 @@ test('앱: 관련 파일은 이름이 정확히 같은 것만, 찌꺼기는 확�
   // 같은 개발사의 다른 앱이 설치돼 있으면 묶음 보관함은 그대로 둔다
   const shared = await a.findRelated({ home, app: { ...app, team: 'ABCDE12345' }, otherTeams: ['ABCDE12345'], systemLib: path.join(home, 'sys') });
   assert.ok(!shared.some((r) => r.why === 'team'));
+  // 형제 앱(시험판·무료판·다른 버전)의 파일은 건드리지 않는다
+  assert.ok(a.belongsTo('com.google.Chrome.helper', 'com.google.Chrome'));
+  assert.ok(a.belongsTo('com.google.Chrome.helper.Renderer', 'com.google.Chrome', ['com.google.Chrome.canary']));
+  for (const id of ['com.google.Chrome.canary', 'com.google.Chrome.canary.helper', 'com.google.Chrome.beta', 'com.google.Chrome.2']) assert.ok(!a.belongsTo(id, 'com.google.Chrome'), id);
+  assert.ok(!a.belongsTo('com.jetbrains.intellij.ce', 'com.jetbrains.intellij'));
+  assert.ok(!a.belongsTo('com.acme.suite.writer.helper', 'com.acme.suite', ['com.acme.suite.writer']), '설치된 다른 앱의 이름과 더 길게 맞으면 그 앱의 것');
+  mk(path.join(home, 'Library/Preferences/com.example.oldtool.beta.plist'));
+  mk(path.join(home, 'Library/Preferences/com.example.oldtool.agent.plist'));
+  const sib = (await a.findRelated({ home, app })).map((r) => path.basename(r.path));
+  assert.ok(sib.includes('com.example.oldtool.agent.plist') && !sib.includes('com.example.oldtool.beta.plist'));
+  // 똑같은 앱이 하나 더 설치돼 있으면 함께 쓰는 자료이므로 아무것도 고르지 않는다
+  assert.deepStrictEqual(await a.findRelated({ home, app, otherIds: ['com.example.oldtool'] }), []);
+  for (const n of ['beta', 'agent']) fs2.rmSync(path.join(home, `Library/Preferences/com.example.oldtool.${n}.plist`));
   assert.strictEqual(a.parseTeamId('Identifier=x\nTeamIdentifier=ABCDE12345\nSealed'), 'ABCDE12345');
   assert.strictEqual(a.parseTeamId('TeamIdentifier=not set'), null);
   for (const p of ['Library/Containers/com.example.oldtool.helper', 'Library/Caches/com.example.oldtoolkit', 'Library/Group Containers', 'sys']) fs2.rmSync(path.join(home, p), { recursive: true });
@@ -334,7 +396,13 @@ test('보안 점검: 맥의 답을 올바르게 읽고, 모르는 것은 문제�
     { name: 'D', label: 'com.z.w', program: '/Users/me/.hidden/bin' },
     { name: 'E', label: 'com.google.keystone', program: '/Users/me/Library/Google/GoogleSoftwareUpdate/x' },
   ]);
-  assert.deepStrictEqual(sus.map((x) => x.name), ['A', 'C', 'D']);
+  assert.deepStrictEqual(sus.map((x) => `${x.name}:${x.level}`), ['A:bad', 'C:bad', 'D:check']);
+  // 잘 알려진 개발 도구의 숨김 폴더는 수상하다고 하지 않는다. 그래도 알려진 이름은 잡는다
+  assert.deepStrictEqual(sec.suspiciousLaunchItems([
+    { name: 'claude', program: '/Users/me/.claude/local/claude' }, { name: 'ollama', program: '/Users/me/.local/bin/ollama' },
+    { name: 'pm2', program: '/Users/me/.nvm/versions/node/v22/bin/node' }, { name: 'bad', program: '/Users/me/.local/bin/mackeeper' },
+  ]).map((x) => x.name), ['bad']);
+  assert.strictEqual(sec.securityChecks({ suspicious: [{ name: 'D', reason: 'r', level: 'check' }] })[0].status, 'warn');
 
   // 읽지 못한 항목(null)은 결과에 넣지 않는다
   const none = sec.securityChecks({ gatekeeper: null, sip: null, fileVault: null, firewall: null, profiles: null, suspicious: null, unsigned: null });
@@ -346,4 +414,132 @@ test('보안 점검: 맥의 답을 올바르게 읽고, 모르는 것은 문제�
 test('폴더 크기 계산', async () => {
   const { size } = await dirSize(path.join(home, 'Library/Caches/com.example.app'));
   assert.strictEqual(size, 2 * MB);
+});
+
+test('지난 검사 결과: 저장했다가 불러오면 치운 것과 바뀐 것은 빠져 있다', async () => {
+  const store = require('../src/core/store');
+  const h = makeHome();
+  const dir = path.join(h, 'data');
+  const r = await runScan({ home: h, roots: [], minDupSize: MB, useBirthtime: false });
+  await store.saveScan(dir, { home: h, minDupSize: MB, customRoots: [], result: r, at: 1234 });
+  assert.strictEqual(await store.loadScan(dir, '/other/home'), null, '다른 사용자의 결과는 쓰지 않음');
+  const all = await store.loadScan(dir, h);
+  assert.strictEqual(all.at, 1234);
+  assert.strictEqual(all.result.groups.length, r.groups.length);
+  assert.deepStrictEqual(all.result.categories.map((c) => c.id), r.categories.map((c) => c.id));
+  // 말끔이 치운 폴더, 다른 곳에서 지운 파일, 내용이 바뀐 파일, 비운 휴지통
+  await store.noteRemoved(dir, [path.join(h, 'Documents/design'), path.join(h, 'Library/Caches/com.example.app')]);
+  fs.rmSync(path.join(h, 'Movies/photo-dup.bin'));
+  fs.appendFileSync(path.join(h, 'Downloads/Installer.dmg'), 'x');
+  fs.rmSync(path.join(h, '.Trash'), { recursive: true });
+  const { result: now } = await store.loadScan(dir, h);
+  assert.strictEqual(now.groups.length, r.groups.length - 1);
+  const ids = now.categories.map((c) => c.id);
+  assert.ok(!ids.includes('trash') && !ids.includes('caches') && !ids.includes('installers'));
+  assert.ok(!now.typeFiles.psd && !now.typeFiles.ai && now.typeFiles.mp4);
+  // 망가진 저장 파일은 없는 것으로 친다
+  fs.writeFileSync(path.join(dir, store.FILES.scan), 'garbage');
+  assert.strictEqual(await store.loadScan(dir, h), null);
+  assert.strictEqual(fs.statSync(path.join(dir, store.FILES.scan)).mode & 0o077, 0, '다른 사용자는 읽을 수 없음');
+  fs.rmSync(h, { recursive: true });
+});
+
+test('빠른 재검사: 바뀌지 않은 파일은 다시 읽지 않고, 바뀐 파일은 다시 비교한다', async () => {
+  const { HashCache } = require('../src/core/store');
+  const h = makeHome();
+  const scan = (cache) => runScan({ home: h, roots: [], minDupSize: MB, useBirthtime: false, cache });
+  const one = new HashCache();
+  const first = await scan(one);
+  // 기억해 둔 지문을 일부러 표시해 두면, 두 번째 검사가 그것을 그대로 쓰는지 알 수 있다
+  for (const [k, v] of one.used) if (v.h) one.used.set(k, { ...v, h: 'seen-' + v.h });
+  const two = new HashCache(one.used);
+  const second = await scan(two);
+  assert.deepStrictEqual(second.groups.map((g) => g.files.map((f) => f.path).sort()).sort(), first.groups.map((g) => g.files.map((f) => f.path).sort()).sort());
+  assert.ok(second.groups.every((g) => g.hash.startsWith('seen-')));
+  // 크기와 고친 날짜를 그대로 둔 채 내용만 바꿔도 알아챈다
+  const p = path.join(h, 'Movies/photo-dup.bin');
+  const st = fs.statSync(p);
+  const fd = fs.openSync(p, 'r+'); fs.writeSync(fd, 'CHANGED', 5000); fs.closeSync(fd);
+  fs.utimesSync(p, st.atime, st.mtime);
+  const third = await scan(new HashCache(two.used));
+  assert.ok(!third.groups.some((g) => g.files.some((f) => f.path === p)), '내용이 달라진 파일은 더 이상 중복이 아님');
+  fs.rmSync(h, { recursive: true });
+});
+
+test('실제로 늘어나는 공간: 원본과 공간을 나눠 쓰는 사본은 절약 용량에 넣지 않는다', async () => {
+  const { bodies, realWaste, cloneIds } = require('../src/core/clones');
+  assert.strictEqual(bodies([{ clone: '1' }, { clone: '1' }, { clone: '2' }, {}]), 3);
+  assert.strictEqual(realWaste(100, [{ clone: '1' }, { clone: '1' }]), 0);
+  assert.strictEqual(realWaste(100, [{}, {}, {}]), 200, '알 수 없으면 저마다 공간을 쓰는 것으로 센다');
+  const h = makeHome();
+  const shared = new Set(['Pictures/photo.bin', 'Pictures/photo-hardlink.bin', 'Movies/photo-dup.bin'].map((n) => path.join(h, n)));
+  const r = await runScan({ home: h, roots: [], minDupSize: MB, useBirthtime: false, readClones: async (ps) => ps.map((p) => (shared.has(p) ? '77' : null)) });
+  assert.strictEqual(r.groups.find((g) => g.files.some((f) => f.path.includes('photo-dup'))).wasted, 0);
+  assert.strictEqual(r.summary.dupWasted, 2 * MB * 2 + 1400 * 1000);
+  if (process.platform === 'darwin') {
+    // 실제 맥에서: Finder와 같은 방식으로 복제한 파일은 번호가 같고, 내용을 새로 쓴 사본은 다르다
+    const { execFileSync } = require('child_process');
+    const a = path.join(h, 'Documents/한글 이름 "따옴표".bin');
+    fs.writeFileSync(a, Buffer.alloc(3 * MB, 7));
+    execFileSync('/bin/cp', ['-c', a, a + '.clone']);
+    fs.writeFileSync(a + '.real', fs.readFileSync(a));
+    const [x, y, z, none] = await cloneIds([a, a + '.clone', a + '.real', a + '.missing']);
+    console.log('복제 번호:', x, y, z, none);
+    assert.ok(x, '복제 번호를 읽을 수 있어야 함');
+    assert.strictEqual(x, y);
+    assert.notStrictEqual(x, z);
+    assert.strictEqual(none, null);
+  } else assert.deepStrictEqual(await cloneIds(['/a', '/b']), [null, null]);
+  fs.rmSync(h, { recursive: true });
+});
+
+test('새 버전 확인: 번호를 숫자로 견주고, 여는 주소는 우리 페이지로만 만든다', () => {
+  const u = require('../src/core/update');
+  assert.ok(u.compareVersions('v0.10.0', '0.9.9') > 0);
+  assert.strictEqual(u.compareVersions('v0.8.0', '0.8.0'), 0);
+  assert.strictEqual(u.compareVersions('latest', '0.8.0'), null);
+  assert.deepStrictEqual(u.readRelease({ tag_name: 'v0.9.0', html_url: 'https://evil.example/x' }, '0.8.0'), { state: 'new', version: '0.9.0', url: `${u.PAGE}/tag/v0.9.0` });
+  assert.deepStrictEqual(u.readRelease({ tag_name: 'v0.7.2' }, '0.8.0'), { state: 'latest' });
+  for (const bad of [null, {}, { tag_name: 'v1/../../x' }, { tag_name: 'v9.0.0', draft: true }]) assert.deepStrictEqual(u.readRelease(bad, '0.8.0'), { state: 'unknown' });
+});
+
+test('비슷한 사진: 거의 같은 사진만 묶고, 다른 사진·단색 그림·연속 이미지는 묶지 않는다', () => {
+  const sim = require('../src/core/similar');
+  // 32×32 그림을 만든다: 무늬는 seed로 정하고, tweak으로 조금씩 바꾼다
+  const paint = (seed, tweak = 0) => {
+    const b = Buffer.alloc(32 * 32 * 4, 255);
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+      const v = 128 + 60 * Math.sin((x * (seed % 7 + 2) + seed) / 9) + 50 * Math.cos((y * (seed % 5 + 2) + seed * 3) / 8);
+      const o = (y * 32 + x) * 4;
+      for (let c = 0; c < 3; c++) b[o + c] = Math.max(0, Math.min(255, v + c * (seed % 11) + tweak));
+    }
+    return b;
+  };
+  const flat = Buffer.alloc(32 * 32 * 4, 200);
+  const run = (bitmaps, level, ratios = []) => {
+    const pixels = new Uint8Array(bitmaps.length * sim.PIX);
+    bitmaps.forEach((b, i) => pixels.set(sim.shrink(b), i * sim.PIX));
+    return sim.groupSimilar(bitmaps.map((_, i) => ({ path: `/p${i}`, size: 1000 - i, mtimeMs: i, ratio: ratios[i] || 1.5 })), pixels, level);
+  };
+  const r = run([paint(3), paint(3, 2), paint(20), paint(3, 9), flat, flat], 'same');
+  assert.deepStrictEqual(r.groups, [[0, 1]], '밝기가 조금 다른 사진은 묶고, 더 다른 사진과 단색은 묶지 않음');
+  assert.deepStrictEqual(run([paint(3), paint(3, 2), paint(20), paint(3, 9)], 'near').groups, [[0, 1, 3]]);
+  assert.deepStrictEqual(run([paint(3), paint(3, 1)], 'near', [1.5, 0.66]).groups, [], '가로세로 비율이 다르면 다른 사진');
+  const film = run(Array.from({ length: 40 }, () => paint(5)), 'same');
+  assert.deepStrictEqual(film, { groups: [], frames: 40 });
+  // 남길 사진: 저장소 안 → 화소 → 용량 → 먼저 찍은 것
+  const f = (path, w, size, mtimeMs, repo) => ({ path, w, h: w, size, mtimeMs, repo });
+  assert.strictEqual(sim.pickBest([f('small', 100, 9, 1), f('big', 200, 5, 2)]).path, 'big');
+  assert.strictEqual(sim.pickBest([f('big', 200, 5, 2), f('repo', 100, 1, 3, true)]).path, 'repo');
+  // 사진 크기 읽기
+  const { parseSize } = require('../src/core/imagesize');
+  const png = Buffer.alloc(40); png.writeUInt32BE(0x89504e47, 0); png.writeUInt32BE(4032, 16); png.writeUInt32BE(3024, 20);
+  assert.deepStrictEqual(parseSize(png), { w: 4032, h: 3024 });
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc0, 0, 17, 8]), Buffer.from([0x0b, 0xd0, 0x0f, 0xc0]), Buffer.alloc(30)]);
+  assert.deepStrictEqual(parseSize(jpg), { w: 4032, h: 3024 });
+  const heic = Buffer.alloc(120); heic.write('ftypheic', 4, 'latin1');
+  heic.write('ispe', 40, 'latin1'); heic.writeUInt32BE(512, 48); heic.writeUInt32BE(512, 52);
+  heic.write('ispe', 80, 'latin1'); heic.writeUInt32BE(4032, 88); heic.writeUInt32BE(3024, 92);
+  assert.deepStrictEqual(parseSize(heic), { w: 4032, h: 3024 });
+  assert.strictEqual(parseSize(Buffer.alloc(100)), null);
 });

@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const MB = 1000 * 1000;
 const DAY = 86400000;
@@ -17,7 +18,49 @@ function age(p, days) {
   fs.utimesSync(p, t, t);
 }
 
-function makeHome() {
+// 비슷한 사진 확인용 풍경 그림(PNG)을 만든다. scene은 다른 장소, shift는 이어서 찍은 듯한 작은 변화
+function png(w, h, at) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) at(x / w, y / h).forEach((c, i) => { raw[y * (w * 3 + 1) + 1 + x * 3 + i] = Math.max(0, Math.min(255, c)); });
+  const crcOf = (b) => { let c = ~0; for (const v of b) { c ^= v; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+  const part = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crcOf(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), part('IHDR', head), part('IDAT', zlib.deflateSync(raw, { level: 1 })), part('IEND', Buffer.alloc(0))]);
+}
+const SCENES = {
+  sea: { sky: [250, 170, 120], low: [255, 214, 150], hill: [58, 74, 120], land: [30, 60, 104], sun: [0.68, 0.36], f: 5 },
+  hill: { sky: [96, 156, 226], low: [206, 228, 246], hill: [74, 128, 84], land: [46, 92, 52], sun: [0.24, 0.2], f: 9 },
+  night: { sky: [22, 24, 62], low: [92, 62, 122], hill: [26, 26, 48], land: [12, 14, 28], sun: [0.8, 0.18], f: 13 },
+};
+function photo(name, w, h, shift = 0) {
+  const s = SCENES[name];
+  let seed = 7 + shift * 1000;
+  const noise = () => { seed = (seed * 16807) % 2147483647; return (seed % 13) - 6; };
+  return png(w, h, (x, y) => {
+    const ridge = 0.58 + 0.09 * Math.sin((x + shift) * s.f) + 0.05 * Math.sin((x + shift) * s.f * 2.7 + 1);
+    const near = 0.8 + 0.05 * Math.sin((x + shift) * s.f * 0.6 + 2);
+    const sun = Math.hypot((x + shift - s.sun[0]) * (w / h), y - s.sun[1]) < 0.075;
+    const c = y > near ? s.land : y > ridge ? s.hill : sun ? [255, 246, 220] : s.sky.map((v, i) => v + (s.low[i] - v) * (y / 0.6));
+    const n = noise();
+    return c.map((v) => v + n);
+  });
+}
+let pictures = null; // 만드는 데 시간이 걸려 한 번만 만든다
+function photoSet() {
+  pictures = pictures || {
+    'IMG_2041.png': photo('sea', 1200, 900), 'IMG_2042.png': photo('sea', 1200, 900, 0.004), 'IMG_2041 작게.png': photo('sea', 640, 480),
+    'IMG_2107.png': photo('hill', 1200, 900), 'IMG_2108.png': photo('hill', 1200, 900, 0.004),
+    'IMG_2300.png': photo('night', 1200, 900),
+  };
+  return pictures;
+}
+
+function makeHome({ photos = false } = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'malkkeum-')));
   const a = crypto.randomBytes(2 * MB);
   const b = crypto.randomBytes(2 * MB);
@@ -45,6 +88,12 @@ function makeHome() {
   write(path.join(home, 'Downloads/Installer.dmg'), crypto.randomBytes(3 * MB));
   write(path.join(home, 'Downloads/old-thing.zip'), crypto.randomBytes(2 * MB));
   age(path.join(home, 'Downloads/old-thing.zip'), 400);
+  // 오래된 다운로드의 폴더: 저장소를 품은 것(표시), 깊은 곳을 최근에 고친 것(제외)
+  write(path.join(home, 'Downloads/old-repo/.git/HEAD'), 'ref: refs/heads/main');
+  write(path.join(home, 'Downloads/old-repo/asset.bin'), crypto.randomBytes(1300 * 1000));
+  for (const p of ['old-repo/.git/HEAD', 'old-repo/asset.bin', 'old-repo/.git', 'old-repo']) age(path.join(home, 'Downloads', p), 400);
+  write(path.join(home, 'Downloads/still-used/deep/notes.bin'), crypto.randomBytes(1600 * 1000));
+  for (const p of ['still-used/deep', 'still-used']) age(path.join(home, 'Downloads', p), 400);
   write(path.join(home, 'Downloads/new-thing.zip'), crypto.randomBytes(2 * MB));
   write(path.join(home, 'Library/Caches/com.example.app/data'), crypto.randomBytes(2 * MB));
   write(path.join(home, 'Library/Caches/com.apple.Safari/data'), crypto.randomBytes(2 * MB));
@@ -69,6 +118,7 @@ function makeHome() {
   write(path.join(home, 'Documents/design/logo.ai'), crypto.randomBytes(200 * 1000));
   write(path.join(home, 'Documents/design/poster.psd'), crypto.randomBytes(1500 * 1000));
   write(path.join(home, 'Documents/design/icon.eps'), crypto.randomBytes(20 * 1000));
+  if (photos) for (const [n, data] of Object.entries(photoSet())) write(path.join(home, 'Pictures/여행', n), data);
   write(path.join(home, 'Movies/clip.mp4'), crypto.randomBytes(1200 * 1000));
   // 앱 탭 확인용: 오래 안 쓴 앱 하나와 그 관련 파일, 그리고 이미 지운 앱이 남긴 파일
   write(path.join(home, 'Applications/Old Tool.app/Contents/Info.plist'),

@@ -4,12 +4,13 @@ const path = require('path');
 const { walk } = require('./walk');
 const { findDuplicates, pickOriginal } = require('./duplicates');
 const { buildRecommendations } = require('./recommend');
+const { cloneIds, realWaste } = require('./clones');
 const { TYPE_GROUPS, EXT_SET, indexByType, summarize } = require('./filetypes');
 
 const KEEP_MIN = 100 * 1000; // 이보다 작은 파일은 정리 효과가 거의 없어 기억하지 않음
 const MAX_GROUPS = 1500;
 
-async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = true, onProgress = () => {}, isCancelled = () => false }) {
+async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = true, onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds }) {
   const started = Date.now();
   const files = [];
   const scanRoots = roots && roots.length ? roots : [home];
@@ -28,7 +29,16 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = t
     minSize: minDupSize,
     onProgress: (p) => onProgress({ phase: 'hash', ...p }),
     isCancelled,
+    cache,
   });
+  if (isCancelled()) return null;
+
+  // 원본과 공간을 나눠 쓰는 사본(맥의 복제본)을 가려내, 절약 용량을 실제로 늘어나는 만큼으로 고친다
+  const members = allGroups.flatMap((g) => g.files);
+  const ids = await readClones(members.map((f) => f.path));
+  members.forEach((f, i) => { if (ids[i]) f.clone = ids[i]; });
+  for (const g of allGroups) g.wasted = realWaste(g.size, g.files);
+  allGroups.sort((a, b) => b.wasted - a.wasted || b.size - a.size);
   if (isCancelled()) return null;
 
   const categories = await buildRecommendations({
@@ -38,7 +48,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = t
   });
   if (isCancelled()) return null;
 
-  const slim = (f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) });
+  const slim = (f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null), ...(f.clone ? { clone: f.clone } : null) });
   // 확장자별 묶음: 화면에는 요약만 보내고, 파일 목록은 앱 본체가 갖고 있다가 필요한 만큼만 건넨다
   const byExt = indexByType(files);
   const typeFiles = {};
@@ -57,6 +67,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = t
       denied: walkStats.denied,
       dupGroups: allGroups.length,
       dupFiles: allGroups.reduce((n, g) => n + g.files.length - 1, 0),
+      dupHidden: allGroups.length - groups.length, // 너무 많아 화면에 다 보여주지 못한 묶음 수
       dupWasted: allGroups.reduce((n, g) => n + g.wasted, 0),
       recoTotal: categories.reduce((n, c) => n + c.total, 0),
       elapsedMs: Date.now() - started,

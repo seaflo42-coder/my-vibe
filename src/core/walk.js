@@ -93,6 +93,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
           size: st.size,
           mtimeMs: st.mtimeMs,
           atimeMs: st.atimeMs,
+          ctimeMs: st.ctimeMs,
           dev: st.dev,
           ino: st.ino,
           // iCloud에만 있고 맥에는 내려받지 않은 파일(공간을 차지하지 않음)
@@ -110,11 +111,18 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
   return stats;
 }
 
-/** 폴더(또는 파일) 하나가 차지하는 크기를 계산. 접근 불가 항목은 건너뛴다. */
-async function dirSize(target, isCancelled) {
+/**
+ * 폴더(또는 파일) 하나를 끝까지 살핀다. 접근 불가 항목은 건너뛴다.
+ *  - size     : 차지하는 크기
+ *  - newestMs : 안쪽 파일 가운데 가장 최근에 고친 날짜 (폴더 자신의 날짜는 안쪽 깊은 곳의 변화를 알려주지 않는다)
+ *  - repo     : 폴더 자신이나 안쪽 어딘가가 git 저장소인지
+ */
+async function dirInfo(target, isCancelled) {
   let size = 0;
   let count = 0;
   let denied = false;
+  let newestMs = 0;
+  let repo = false;
   const stack = [target];
   while (stack.length) {
     if (isCancelled && isCancelled()) break;
@@ -130,16 +138,21 @@ async function dirSize(target, isCancelled) {
     if (st.isDirectory()) {
       try {
         const names = await fsp.readdir(p);
-        for (const n of names) stack.push(path.join(p, n));
+        for (const n of names) {
+          if (n === '.git') repo = true;
+          stack.push(path.join(p, n));
+        }
       } catch (e) {
         if (e.code === 'EACCES' || e.code === 'EPERM') denied = true;
       }
     } else if (st.isFile()) {
       size += st.size;
       count++;
+      if (st.mtimeMs > newestMs && !p.endsWith('/.DS_Store')) newestMs = st.mtimeMs; // Finder가 폴더를 열기만 해도 바뀌는 파일은 빼고
     }
   }
-  return { size, count, denied };
+  return { size, count, denied, newestMs, repo };
 }
+const dirSize = dirInfo;
 
-module.exports = { walk, dirSize, isPackageDir, PACKAGE_EXTS };
+module.exports = { walk, dirInfo, dirSize, isPackageDir, PACKAGE_EXTS };

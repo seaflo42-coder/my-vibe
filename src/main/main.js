@@ -1,17 +1,20 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net } = require('electron');
 const path = require('path');
 const os = require('os');
 const fsp = require('fs/promises');
 const { execFile } = require('child_process');
 const { Worker } = require('worker_threads');
-const { validateDeletion } = require('../core/safety');
+const { validateDeletion, coverFinder } = require('../core/safety');
 const { classifyFinderError, emptyTrashDir, finderTrashArgs, chunk } = require('../core/trash');
 const opt = require('../core/optimize');
 const filetypes = require('../core/filetypes');
 const apps = require('../core/apps');
 const sec = require('../core/security');
 const { dirSize } = require('../core/walk');
+const store = require('../core/store');
+const similar = require('../core/similar');
+const update = require('../core/update');
 
 let win = null;
 let worker = null;
@@ -19,6 +22,7 @@ let worker = null;
 let lastScan = { roots: [], known: new Map(), dupGroups: [], typeFiles: new Map() };
 
 const HOME = os.homedir();
+const DATA_DIR = app.getPath('userData'); // 지난 검사 결과와 파일 지문을 두는 곳 (이 맥 안에만)
 const IS_MAC = process.platform === 'darwin';
 
 // 사용자가 시스템 설정에서 고른 강조색 (예: 파랑, 보라, 초록 …)
@@ -74,12 +78,14 @@ function rememberScan(result) {
   const known = new Map();
   for (const g of result.groups) for (const f of g.files) known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
   for (const c of result.categories) {
-    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir });
+    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null) });
   }
   // 확장자별 파일 목록은 앱 본체가 갖고 있다가, 화면이 달라는 만큼만 건넨다
   const typeFiles = new Map(Object.entries(result.typeFiles || {}));
   delete result.typeFiles;
   lastScan = { roots: result.roots, known, dupGroups: result.groups, typeFiles };
+  typedCache = null;
+  photos.run++; photos.items = null; // 사진 비교는 새 결과를 기준으로 다시 해야 한다
 }
 
 ipcMain.handle('disk:info', async () => {
@@ -105,7 +111,7 @@ ipcMain.handle('scan:start', (_e, opts = {}) => {
   stopWorker();
   const roots = Array.isArray(opts.roots) ? opts.roots.filter((r) => typeof r === 'string' && path.isAbsolute(r)) : [];
   const minDupSize = Number(opts.minDupSize) > 0 ? Number(opts.minDupSize) : 1000 * 1000;
-  worker = new Worker(path.join(__dirname, 'scan-worker.js'), { workerData: { home: HOME, roots, minDupSize } });
+  worker = new Worker(path.join(__dirname, 'scan-worker.js'), { workerData: { home: HOME, roots, customRoots: roots, minDupSize, dataDir: DATA_DIR } });
   worker.on('message', (m) => {
     if (m.type === 'progress') send('scan:progress', m.data);
     else if (m.type === 'done') {
@@ -122,6 +128,20 @@ ipcMain.handle('scan:start', (_e, opts = {}) => {
 });
 
 ipcMain.handle('scan:cancel', () => { stopWorker(); return true; });
+
+// 앱을 다시 열었을 때: 저장해 둔 지난 검사 결과를 불러온다. 없으면 null
+ipcMain.handle('scan:restore', () => new Promise((resolve) => {
+  if (worker) { resolve(null); return; }
+  const w = new Worker(path.join(__dirname, 'scan-worker.js'), { workerData: { mode: 'restore', home: HOME, dataDir: DATA_DIR } });
+  w.on('message', (m) => {
+    const saved = m.type === 'restored' ? m.data : null;
+    if (!saved || worker) { resolve(null); return; } // 불러오는 사이 새 검사를 시작했으면 그쪽이 우선
+    rememberScan(saved.result);
+    resolve(saved);
+  });
+  w.on('error', () => resolve(null));
+  w.on('exit', () => resolve(null));
+}));
 
 // 앱이 직접 옮기지 못한 항목을 Finder에게 대신 옮겨 달라고 부탁한다.
 // 맥이 말끔의 접근을 막은 폴더라도 Finder는 옮길 수 있다. 실제로 사라졌는지는 하나씩 확인한다.
@@ -154,16 +174,27 @@ async function trashViaFinder(paths) {
 async function moveToTrash(paths, onProgress) {
   const trashed = [];
   const failed = [];
-  const blocked = []; // 앱이 직접 옮기지 못한 항목과 맥이 알려준 이유
-  for (let i = 0; i < paths.length; i++) {
-    const p = paths[i];
+  let blocked = []; // 앱이 직접 옮기지 못한 항목과 맥이 알려준 이유
+  // 한 번에 네 개씩 나란히 옮긴다 (수만 개를 하나씩 옮기면 몇 배로 오래 걸린다)
+  let done = 0;
+  let tick = 0;
+  await mapLimit(paths, 4, async (p) => {
     try {
       await shell.trashItem(p);
       trashed.push(p);
     } catch (e) {
       blocked.push({ path: p, why: String((e && e.message) || '').replace(/\s+/g, ' ').slice(0, 140) });
     }
-    if (onProgress && i % 5 === 0) onProgress(i + 1, paths.length);
+    done++;
+    if (onProgress && (Date.now() - tick > 100 || done === paths.length)) { tick = Date.now(); onProgress(done, paths.length); }
+  });
+  // 이름이 같은 파일을 동시에 옮기다 부딪혔을 수 있으므로, 실패한 것은 하나씩 한 번 더 해 본다
+  if (blocked.length && trashed.length) {
+    const again = blocked;
+    blocked = [];
+    for (const b of again) {
+      try { await shell.trashItem(b.path); trashed.push(b.path); } catch { blocked.push(b); }
+    }
   }
   let needsPermission = false;
   if (blocked.length) {
@@ -202,22 +233,23 @@ ipcMain.handle('files:trash', async (_e, paths) => {
     if (k) freed += k.size;
   }
   const removed = [...trashed, ...gone];
-  for (const p of removed) lastScan.known.delete(p);
+  const goneNow = coverFinder(new Set(removed)); // 없어진 항목이거나, 없어진 폴더 안에 있던 것
+  if (removed.length) for (const p of [...lastScan.known.keys()]) if (goneNow(p)) lastScan.known.delete(p);
+  await store.noteRemoved(DATA_DIR, removed).catch(() => {});
   // 없어진 파일을 확장자 목록에서도 뺀다
   if (removed.length && lastScan.typeFiles.size) {
-    const set = new Set(removed);
     for (const [e, arr] of lastScan.typeFiles) {
-      const left = arr.filter((f) => !set.has(f.path));
+      const left = arr.filter((f) => !goneNow(f.path));
       if (left.length) lastScan.typeFiles.set(e, left); else lastScan.typeFiles.delete(e);
     }
     typedCache = null;
   }
   // 없어진 파일을 중복 묶음에서 빼고, 사본이 하나만 남은 묶음은 없앤다
   if (removed.length) {
-    const goneNow = (m) => removed.some((t) => m === t || m.startsWith(t + path.sep));
     lastScan.dupGroups = lastScan.dupGroups
       .map((g) => ({ ...g, files: g.files.filter((f) => !goneNow(f.path)) }))
       .filter((g) => g.files.length > 1);
+    dropPhotos(goneNow);
   }
   return { trashed, failed, freed, needsPermission, gone };
 });
@@ -236,6 +268,9 @@ ipcMain.handle('files:thumb', async (_e, p, size) => {
       const img = await nativeImage.createThumbnailFromPath(p, { width: px, height: px });
       if (!img.isEmpty()) return img.toDataURL();
     } catch { /* 미리보기를 만들 수 없는 종류 → 아이콘으로 */ }
+  } else {
+    const img = nativeImage.createFromPath(p); // 개발용 환경(리눅스)에서도 사진은 사진으로 보이게
+    if (!img.isEmpty()) return img.resize({ width: px }).toDataURL();
   }
   try {
     const img = await app.getFileIcon(p, { size: px > 100 ? 'large' : 'normal' });
@@ -334,6 +369,115 @@ ipcMain.handle('types:all', (_e, o = {}) => {
 });
 ipcMain.handle('types:summary', () => filetypes.summarize(lastScan.typeFiles));
 
+// ---------- 비슷한 사진 ----------
+// 사진마다 아주 작은 그림을 만들어 요약(768바이트)으로 바꾸고, 요약끼리 견준다.
+// 한 번 만든 요약은 저장해 두어 다음에는 새 사진만 살핀다. 사진은 이 맥 밖으로 나가지 않는다.
+const photos = { run: 0, items: null, pixels: null, marks: null };
+const PHOTO_MIN = 100 * 1000; // 이보다 작은 그림(아이콘 등)은 비교하지 않는다
+const markKey = (f) => `${f.path}\0${f.size}:${f.mtimeMs}`;
+
+async function loadMarks() {
+  if (photos.marks) return photos.marks;
+  const marks = new Map();
+  const saved = await store.readBlob(DATA_DIR, store.FILES.photos);
+  if (saved && saved.pixels.length === saved.keys.length * similar.PIX) {
+    saved.keys.forEach((k, i) => marks.set(k, { px: saved.pixels.subarray(i * similar.PIX, (i + 1) * similar.PIX), ratio: saved.ratios[i] }));
+  }
+  photos.marks = marks;
+  return marks;
+}
+async function saveMarks(files) {
+  const have = files.filter((f) => photos.marks.has(markKey(f)));
+  const pixels = new Uint8Array(have.length * similar.PIX);
+  have.forEach((f, i) => pixels.set(photos.marks.get(markKey(f)).px, i * similar.PIX));
+  await store.writeBlob(DATA_DIR, store.FILES.photos, { keys: have.map(markKey), ratios: have.map((f) => photos.marks.get(markKey(f)).ratio), pixels }).catch(() => {});
+}
+/** 사진 한 장의 요약. 열 수 없는 사진이면 null */
+async function markOf(p) {
+  let timer;
+  try {
+    const make = IS_MAC ? nativeImage.createThumbnailFromPath(p, { width: 64, height: 64 }) : Promise.resolve(nativeImage.createFromPath(p));
+    // 망가진 사진 하나 때문에 전체가 멈추지 않게, 오래 걸리면 건너뛴다
+    const img = await Promise.race([make, new Promise((_r, no) => { timer = setTimeout(() => no(new Error('timeout')), 15000); })]);
+    if (img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const px = similar.shrink(img.resize({ width: 32, height: 32, quality: 'good' }).toBitmap());
+    return px && { px, ratio: width / height };
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+/** 비교할 사진들. 완전히 똑같은 사본은 '중복 파일'에서 다루므로 하나만 넣는다 */
+function photoFiles() {
+  const copies = new Set(lastScan.dupGroups.flatMap((g) => g.files.filter((f) => f.path !== g.keep).map((f) => f.path)));
+  const out = [];
+  for (const [e, arr] of lastScan.typeFiles) {
+    if (similar.PHOTO_EXTS.has(e)) for (const f of arr) if (f.size >= PHOTO_MIN && !copies.has(f.path)) out.push(f);
+  }
+  return out;
+}
+function groupPhotos(level) {
+  return new Promise((resolve) => {
+    const w = new Worker(path.join(__dirname, 'photo-worker.js'), { workerData: { items: photos.items, pixels: photos.pixels, level: level === 'near' ? 'near' : 'same' } });
+    w.on('message', (m) => resolve(m.error ? null : m));
+    w.on('error', () => resolve(null));
+    w.on('exit', () => resolve(null));
+  });
+}
+/** 치운 사진을 비교 목록에서도 뺀다. 그래야 비슷한 정도를 바꿔 다시 묶을 때 되살아나지 않는다 */
+function dropPhotos(goneNow) {
+  if (!photos.items) return;
+  const left = photos.items.map((f, i) => i).filter((i) => !goneNow(photos.items[i].path));
+  if (left.length === photos.items.length) return;
+  const pixels = new Uint8Array(left.length * similar.PIX);
+  left.forEach((from, to) => pixels.set(photos.pixels.subarray(from * similar.PIX, (from + 1) * similar.PIX), to * similar.PIX));
+  photos.items = left.map((i) => photos.items[i]);
+  photos.pixels = pixels;
+}
+async function photoResult(level, run) {
+  const res = await groupPhotos(level);
+  if (!res || run !== photos.run) return null;
+  for (const g of res.groups) for (const f of g.files) if (!lastScan.known.has(f.path)) lastScan.known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
+  return { ...res, looked: photos.items.length };
+}
+ipcMain.handle('photos:count', () => photoFiles().length);
+ipcMain.handle('photos:scan', async (_e, level) => {
+  const run = ++photos.run;
+  const files = photoFiles();
+  const marks = await loadMarks();
+  let done = 0;
+  let tick = 0;
+  const fresh = files.filter((f) => !marks.has(markKey(f)));
+  await mapLimit(fresh, 6, async (f) => {
+    if (run !== photos.run) return;
+    const m = await markOf(f.path);
+    if (m) marks.set(markKey(f), m);
+    done++;
+    if (run === photos.run && Date.now() - tick > 100) { tick = Date.now(); send('photos:progress', { done: files.length - fresh.length + done, total: files.length }); }
+  });
+  if (fresh.length) await saveMarks(files); // 중간에 멈춰도 여기까지 한 일은 다음에 이어 쓴다
+  if (run !== photos.run) return null;
+  const usable = files.filter((f) => marks.has(markKey(f)));
+  photos.items = usable.map((f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs, ratio: marks.get(markKey(f)).ratio, ...(f.repo ? { repo: true } : null) }));
+  photos.pixels = new Uint8Array(usable.length * similar.PIX);
+  usable.forEach((f, i) => photos.pixels.set(marks.get(markKey(f)).px, i * similar.PIX));
+  return photoResult(level, run);
+});
+ipcMain.handle('photos:group', (_e, level) => (photos.items ? photoResult(level, photos.run) : null));
+ipcMain.handle('photos:cancel', () => { photos.run++; return true; });
+
+// ---------- 새 버전 확인 ----------
+// 내려받기 페이지에 적힌 최신 버전 번호만 읽는다. 사용자나 파일에 관한 것은 아무것도 보내지 않는다.
+let newVersion = null;
+ipcMain.handle('update:check', async () => {
+  try {
+    const res = await net.fetch(process.env.MALKKEUM_UPDATE_FEED || update.FEED, { headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { state: 'unknown' }; // 인터넷이 없거나, 내려받기 페이지가 비공개인 경우
+    const r = update.readRelease(await res.json(), app.getVersion());
+    newVersion = r.state === 'new' ? r : null;
+    return { ...r, current: app.getVersion() };
+  } catch { return { state: 'unknown' }; }
+});
+ipcMain.handle('update:open', async () => { await shell.openExternal(newVersion ? newVersion.url : update.PAGE); return true; });
+
 // ---------- 최적화 ----------
 // 명령을 실행해 결과 글자를 돌려준다. 실패하면 빈 글자 (없는 명령이거나 권한이 없는 경우).
 function run(cmd, args, timeout = 15000) {
@@ -414,8 +558,14 @@ async function collectStartup() {
     items.push(...await opt.listLaunchItems('/Library/LaunchDaemons', readPlist, 'system'));
   }
   // 수상한 항목에는 이유를 붙여 둔다 (보안 점검과 같은 기준)
-  const why = new Map(sec.suspiciousLaunchItems(items).map((s) => [s.id, s.reason]));
-  for (const it of items) if (why.has(it.id)) it.suspect = why.get(it.id);
+  const found = await mapLimit(sec.suspiciousLaunchItems(items), 4, async (s) => {
+    // 처음 보는 숨김 폴더라도, 만든 곳이 애플에 등록된 정식 서명이 있는 프로그램이면 수상하다고 하지 않는다
+    if (IS_MAC && s.level === 'check' && s.program
+      && sec.parseSignature(await runAll('/usr/bin/codesign', ['-dv', '--verbose=2', s.program], 8000)) === 'signed') return null;
+    return s;
+  });
+  const why = new Map(found.filter(Boolean).map((s) => [s.id, s]));
+  for (const it of items) if (why.has(it.id)) { it.suspect = why.get(it.id).reason; it.suspectLevel = why.get(it.id).level; }
   lastStartup = new Map(items.map((i) => [i.id, i]));
   return items;
 }
@@ -431,7 +581,7 @@ function runAll(cmd, args, timeout = 15000) {
 ipcMain.handle('opt:security', async () => {
   const startup = await collectStartup();
   const input = { gatekeeper: null, sip: null, fileVault: null, firewall: null, profiles: null, unsigned: null,
-    suspicious: startup.filter((i) => i.suspect).map((i) => ({ ...i, reason: i.suspect })) };
+    suspicious: startup.filter((i) => i.suspect).map((i) => ({ ...i, reason: i.suspect, level: i.suspectLevel })) };
   if (IS_MAC) {
     const [gk, sip, fv, fw, pf] = await Promise.all([
       runAll('/usr/sbin/spctl', ['--status']), runAll('/usr/bin/csrutil', ['status']), runAll('/usr/bin/fdesetup', ['status']),
@@ -484,6 +634,8 @@ ipcMain.handle('opt:openLoginSettings', async () => {
 // ---------- 앱: 안 쓰는 앱 · 지운 앱의 찌꺼기 ----------
 let lastApps = new Map();      // 경로 → 마지막으로 보여준 앱 (삭제 요청 검증용)
 let lastLeftovers = new Map(); // 경로 → 마지막으로 보여준 찌꺼기
+let installed = [];            // 설치된 모든 앱 { path, id } (형제 앱의 파일을 구분하는 데 쓴다)
+const idsExcept = (appPath) => installed.filter((x) => x.path !== appPath && x.id).map((x) => x.id);
 
 async function readAppInfo(appPath) {
   const file = path.join(appPath, 'Contents', 'Info.plist');
@@ -519,12 +671,13 @@ const APP_DIRS = () => ['/Applications', path.join(HOME, 'Applications')];
 // 1단계: 앱 이름과 관련 파일만 빠르게 모아 목록을 먼저 보여준다
 ipcMain.handle('apps:list', async () => {
   const bundles = await apps.findAppBundles(APP_DIRS());
-  const list = await mapLimit(bundles, 12, async (p) => {
-    const info = await readAppInfo(p);
+  const infos = await mapLimit(bundles, 12, async (p) => ({ path: p, ...(await readAppInfo(p)) }));
+  installed = infos.map(({ path: p, id }) => ({ path: p, id }));
+  const list = await mapLimit(infos, 12, async ({ path: p, ...info }) => {
     // 애플 기본 앱과 말끔 자신은 목록에 넣지 않는다 (더 알아볼 필요도 없다)
     if (!apps.canRemoveApp(p, HOME, info)) return null;
     // 관련 파일은 우선 이름으로 찾고, 개발사 묶음은 세부 확인(2단계)에서 더한다
-    const related = await apps.findRelated({ home: HOME, app: info });
+    const related = await apps.findRelated({ home: HOME, app: info, otherIds: idsExcept(p) });
     return { path: p, name: info.name, id: info.id, related };
   });
   const shown = list.filter(Boolean);
@@ -568,7 +721,7 @@ ipcMain.handle('apps:related', async (_e, appPath) => {
   if (!a) return [];
   const others = [...lastApps.values()].filter((x) => x.path !== a.path);
   const teamsKnown = others.every((x) => x.team !== undefined);
-  const found = await apps.findRelated({ home: HOME, app: teamsKnown ? a : { ...a, team: null }, otherTeams: others.map((x) => x.team).filter(Boolean) });
+  const found = await apps.findRelated({ home: HOME, app: teamsKnown ? a : { ...a, team: null }, otherIds: idsExcept(a.path), otherTeams: others.map((x) => x.team).filter(Boolean) });
   return mapLimit(found, 4, async (r) => ({ ...r, size: await sizeOf(r.path) }));
 });
 
@@ -583,13 +736,13 @@ ipcMain.handle('apps:trash', async (_e, appPath, withRelated) => {
     // 지우기 직전에 관련 파일을 한 번 더 찾는다. 다른 앱들의 개발사 번호가 모두 확인된 경우에만 묶음 보관함을 포함한다
     const others = [...lastApps.values()].filter((x) => x.path !== a.path);
     const teamsKnown = others.every((x) => x.team !== undefined);
-    const fresh = await apps.findRelated({ home: HOME, app: teamsKnown ? a : { ...a, team: null }, otherTeams: others.map((x) => x.team).filter(Boolean) });
+    const fresh = await apps.findRelated({ home: HOME, app: teamsKnown ? a : { ...a, team: null }, otherIds: idsExcept(a.path), otherTeams: others.map((x) => x.team).filter(Boolean) });
     a.related = fresh.map((r) => ({ ...r, size: (a.related.find((o) => o.path === r.path) || {}).size }));
   }
   const targets = [a.path, ...(withRelated ? a.related.map((r) => r.path) : [])];
   const res = await moveToTrash(targets);
   const appGone = res.trashed.includes(a.path);
-  if (appGone) lastApps.delete(a.path);
+  if (appGone) { lastApps.delete(a.path); installed = installed.filter((x) => x.path !== a.path); }
   let freed = 0;
   if (appGone) freed += a.size || 0;
   if (withRelated) freed += res.trashed.filter((p) => p !== a.path).length === a.related.length ? (a.relatedSize || 0) : 0;
@@ -623,6 +776,7 @@ function buildMenu() {
       label: '말끔',
       submenu: [
         { role: 'about', label: '말끔에 관하여' },
+        { label: '새 버전 확인…', click: () => send('menu:update') },
         { type: 'separator' },
         { role: 'hide', label: '말끔 가리기' },
         { role: 'hideOthers', label: '기타 가리기' },
@@ -670,4 +824,4 @@ app.whenReady().then(() => {
   if (IS_MAC) systemPreferences.on('accent-color-changed', () => send('app:accent-changed', accentHex()));
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('window-all-closed', () => { stopWorker(); app.quit(); });
+app.on('window-all-closed', () => { stopWorker(); photos.run++; app.quit(); });

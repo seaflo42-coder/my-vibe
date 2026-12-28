@@ -2,11 +2,17 @@ name: 맥 앱 만들기
 
 on:
   push:
-    branches: [main, master, 'claude/**']
+    branches: [master, 'claude/**']
+    paths-ignore: ['**.md']
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write # 예전 빌드가 남긴 파일을 치우는 데 필요
+
+# 맥 빌드 시간은 비공개 저장소에서 무료 한도가 작다. 그래서
+#  - 작업 브랜치: 테스트만 한다 (손으로 실행하면 설치 파일까지 만들어 확인)
+#  - master    : 테스트하고, 설치 파일을 만들어 내려받기 페이지에 올린다
 
 concurrency:
   group: build-${{ github.ref }}
@@ -30,20 +36,18 @@ jobs:
       - name: 실제 맥에서 전체 흐름 확인 (검사 → 선택 → 휴지통)
         run: npm run test:ui
       - name: 앱 만들기 (Apple Silicon + Intel)
+        if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
         run: npm run dist
       - name: 만들어진 앱 서명 확인
+        if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
         run: |
           codesign --verify --deep --strict --verbose=2 dist/mac-arm64/Malkkeum.app
           codesign --verify --deep --strict --verbose=2 dist/mac/Malkkeum.app
           ls -lh dist/*.dmg
       - name: 만들어진 앱을 실제로 띄워 전체 흐름 확인
         # 포장하기 전에는 되던 것이 설치 파일로 만든 뒤 안 되는 일을 잡는다
+        if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
         run: MALKKEUM_BIN="$PWD/dist/mac-arm64/Malkkeum.app/Contents/MacOS/Malkkeum" npm run test:ui
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Malkkeum-dmg
-          path: dist/*.dmg
-          if-no-files-found: error
       - name: 내려받기 페이지(릴리스)에 올리기
         # 두 브랜치가 같은 내용을 동시에 빌드하므로, 올리는 일은 기본 브랜치 한 곳에서만 한다 (서로 덮어쓰다 실패하는 것을 방지)
         if: github.ref == 'refs/heads/master'
@@ -62,3 +66,12 @@ jobs:
               gh release delete "$OLD" --yes --cleanup-tag
             fi
           done
+      - name: 예전 빌드가 남긴 설치 파일 치우기
+        # 0.7.2까지는 빌드할 때마다 약 250MB짜리 사본이 따로 쌓였다. 설치 파일은 내려받기 페이지에만 둔다
+        if: github.ref == 'refs/heads/master'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=Malkkeum-dmg&per_page=100" --jq '.artifacts[].id' > old-artifacts.txt
+          while read -r ID; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"; done < old-artifacts.txt

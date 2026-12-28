@@ -4,7 +4,7 @@
 //  - review : 사용자가 직접 확인하고 골라야 하는 것
 const fsp = require('fs/promises');
 const path = require('path');
-const { dirSize } = require('./walk');
+const { dirSize, dirInfo } = require('./walk');
 
 const DAY = 24 * 60 * 60 * 1000;
 const INSTALLER_EXTS = new Set(['.dmg', '.pkg', '.iso', '.xip', '.mpkg']);
@@ -150,6 +150,7 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
   step('오래된 다운로드');
   const oldDl = [];
   const snapshot = new Map(files.filter((f) => path.dirname(f.path) === downloads).map((f) => [f.path, f]));
+  const downloadsInRepo = [...snapshot.values()].some((f) => f.repo);
   for (const ent of await listChildren(downloads)) {
     if (isCancelled && isCancelled()) break;
     if (ent.name.startsWith('.')) continue;
@@ -165,9 +166,15 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
     const last = Math.max(st.mtimeMs, atime, useBirthtime ? st.birthtimeMs || 0 : 0);
     if (now - last < OLD_DAYS * DAY) continue;
     if (st.isFile() && st.size > 0 && st.blocks === 0) continue; // iCloud 전용
-    const size = st.isDirectory() ? (await dirSize(p, isCancelled)).size : st.size;
+    // 폴더는 안쪽까지 봐야 한다: 폴더 자신의 날짜는 옛날이어도 깊은 곳의 파일은 어제 고쳤을 수 있다
+    const info = st.isDirectory() ? await dirInfo(p, isCancelled) : null;
+    if (info && now - info.newestMs < OLD_DAYS * DAY) continue;
+    const size = info ? info.size : st.size;
     if (size < MIN_ITEM) continue;
-    oldDl.push({ path: p, name: ent.name, size, mtimeMs: st.mtimeMs, isDir: st.isDirectory() });
+    // 저장소(git)이거나 저장소를 품은 폴더는 표시해 두어 한꺼번에 고르기에서 빠지게 한다
+    const repo = downloadsInRepo || (info ? info.repo : !!(snap && snap.repo));
+    oldDl.push({ path: p, name: ent.name, size, mtimeMs: info ? Math.max(st.mtimeMs, info.newestMs) : st.mtimeMs, isDir: st.isDirectory(),
+      ...(info ? { newestMs: info.newestMs } : null), ...(repo ? { repo: true } : null) });
   }
   oldDl.sort((a, b) => b.size - a.size);
   oldDl.forEach((i) => used.add(i.path));

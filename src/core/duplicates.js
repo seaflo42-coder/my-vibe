@@ -54,9 +54,10 @@ function groupBy(list, keyFn) {
 
 /**
  * @param {Array} files walk()가 모은 파일 목록
+ * @param {object} [o.cache] 지난 검사에서 기억해 둔 지문 (store.js의 HashCache). 바뀌지 않은 파일은 다시 읽지 않는다
  * @returns {Promise<Array<{hash,size,wasted,files:Array}>>} 낭비 용량 큰 순
  */
-async function findDuplicates(files, { minSize = 1, onProgress, isCancelled } = {}) {
+async function findDuplicates(files, { minSize = 1, onProgress, isCancelled, cache } = {}) {
   // 같은 실체를 가리키는 하드링크는 한 번만 센다 (지워도 공간이 늘지 않음)
   const seenInode = new Set();
   const candidates = [];
@@ -77,12 +78,17 @@ async function findDuplicates(files, { minSize = 1, onProgress, isCancelled } = 
   for (const g of bySize) {
     if (isCancelled && isCancelled()) return [];
     const hashed = [];
-    for (const f of g) {
-      try {
-        hashed.push({ f, q: await quickHash(f) });
-      } catch { /* 읽을 수 없는 파일은 제외 */ }
-      done++;
-      if (onProgress && done % 50 === 0) onProgress({ step: 'quick', done, total: totalQuick });
+    // 조금만 읽는 단계라 여러 개를 나란히 읽어도 디스크에 부담이 없다
+    for (let i = 0; i < g.length; i += 16) {
+      const part = await Promise.all(g.slice(i, i + 16).map(async (f) => {
+        const known = cache && cache.get(f);
+        if (known && known.q) return { f, q: known.q };
+        try { const q = await quickHash(f); if (cache) cache.put(f, { q }); return { f, q }; } catch { return null; /* 읽을 수 없는 파일은 제외 */ }
+      }));
+      hashed.push(...part.filter(Boolean));
+      const before = done;
+      done += part.length;
+      if (onProgress && Math.floor(before / 50) !== Math.floor(done / 50)) onProgress({ step: 'quick', done, total: totalQuick });
     }
     for (const sub of groupBy(hashed, (x) => x.q).values()) {
       if (sub.length > 1) stage2.push(sub.map((x) => x.f));
@@ -106,8 +112,12 @@ async function findDuplicates(files, { minSize = 1, onProgress, isCancelled } = 
     if (isCancelled && isCancelled()) return [];
     const hashed = [];
     for (const f of g) {
+      const known = cache && cache.get(f);
+      if (known && known.h) { hashed.push({ f, h: known.h }); onBytes(f.size); continue; }
       try {
-        hashed.push({ f, h: await fullHash(f, onBytes, isCancelled) });
+        const hash = await fullHash(f, onBytes, isCancelled);
+        if (cache) cache.put(f, { h: hash });
+        hashed.push({ f, h: hash });
       } catch (e) {
         if (e.message === 'cancelled') return [];
       }
