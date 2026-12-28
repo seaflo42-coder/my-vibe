@@ -264,8 +264,9 @@
     for (const c of S.result.categories) {
       if (c.safety === 'safe') for (const i of c.items) if (!keeps.has(i.path) && !i.repo) toggle(i.path, i.size, true);
     }
+    QUICK = 'safe';
     render();
-    toast(`안전한 항목 ${nf.format(S.selected.size)}개를 골랐어요. 아래에서 휴지통으로 옮기세요.`);
+    toast(`안전한 항목 ${nf.format(S.selected.size)}개를 골랐어요. 바로 휴지통으로 옮길 수 있어요.`);
   }
   // 고른 항목이 어디서 왔는지 (확인 창에서 보여줄 내역)
   function selectionBreakdown() {
@@ -658,7 +659,7 @@
               h('div', { class: 'eyebrow safe' }, icon('shield'), '바로 정리해도 안전해요'),
               bigNum('amount num', fmt(safe.reduce((n, x) => n + x.total, 0))),
               h('p', {}, SAFE_HINT)),
-            h('button', { class: 'btn primary big', id: 'safeBtn', onclick: selectAllSafe }, icon('wand'), '안전한 항목 모두 고르기')),
+            h('button', { class: 'btn primary big', id: 'safeBtn', 'data-quick': 'safe', onclick: selectAllSafe }, icon('wand'), '안전한 항목 모두 고르기')),
           safe.map(navCell)));
       } else {
         out.push(h('section', { class: 'box summary' }, h('div', { class: 'tier' }, h('div', { class: 'text' },
@@ -863,6 +864,30 @@
   // 고른 것 가운데 작업 폴더(저장소) 안의 파일이 몇 개인지 지우기 직전에 알려 주려고 적어 둔다
   const REPO = new Set();
   function pickFile(it, on) { if (on && it.repo) REPO.add(it.path); toggle(it.path, it.size, on); }
+  // ---------- 고른 자리에서 바로 휴지통으로 ----------
+  // 아래쪽 막대까지 마우스를 옮기지 않아도 되도록, 마지막으로 누른 사진 · 줄 · 버튼 바로 곁에 같은 일을 하는 버튼을 둔다.
+  // QUICK은 그 자리의 이름: 체크 상자의 data-key 또는 한꺼번에 고르는 버튼의 data-quick
+  let QUICK = null;
+  function placeQuick() {
+    if (!QUICK || S.busy || !S.selected.size) return;
+    const btn = h('button', {
+      class: 'btn primary small quick num', title: '선택한 항목을 모두 휴지통으로 옮겨요 (⌘ + Delete)',
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); trashSelected(); }, ondblclick: (e) => e.stopPropagation(),
+    }, icon('trash'), `${nf.format(S.selected.size)}개 휴지통으로`);
+    const box = [...document.querySelectorAll('#main input[data-key]')].find((x) => x.dataset.key === QUICK);
+    if (box) {
+      const row = box.closest('.pshot, .row, .crow');
+      if (!box.checked || !row) return;
+      if (row.matches('.pshot')) row.append(btn); else row.insertBefore(btn, row.querySelector('.acts, .size'));
+      return;
+    }
+    const by = [...document.querySelectorAll('#main [data-quick]')].find((x) => x.dataset.quick === QUICK);
+    if (!by) return;
+    if (!by.matches('.small')) btn.classList.remove('small'); // 곁에 있는 버튼과 크기를 맞춘다
+    if (by.matches('.big')) btn.classList.add('big');
+    by.classList.remove('primary'); // 다음에 할 일이 하나만 도드라지게 한다
+    if (by.parentElement.matches('.dbtns')) by.parentElement.append(btn); else by.after(btn);
+  }
   // ---------- Shift로 범위 고르기 ----------
   // 하나를 누른 뒤 Shift를 누른 채 다른 줄을 누르면, 그 사이의 줄이 모두 같은 상태가 된다 (Finder와 같은 방식).
   // 사이에 낀 "원본 추정 · 추천" 파일과 작업 폴더 파일은 실수로 고르지 않게 건너뛴다.
@@ -891,6 +916,7 @@
   function rangePick(key, on) {
     const anchor = RANGE.anchor;
     RANGE.anchor = key;
+    if (!key.startsWith('left|')) QUICK = key; // 지운 앱이 남긴 파일은 따로 고르고 따로 지운다
     if (!RANGE.shift || !anchor || anchor === key) return false;
     const keys = [...document.querySelectorAll('#main input[data-key]')].map((x) => x.dataset.key);
     const a = keys.indexOf(anchor), b = keys.indexOf(key);
@@ -907,6 +933,7 @@
     applyRange(rows.slice(Math.min(a, b), Math.max(a, b) + 1), rows[a], rows[b], on);
     toggleItem(x.s, x.i, on, a !== b);
     S.cur[kind] = { sec: x.s.id, item: x.i.path };
+    QUICK = !on ? null : S.mode === 'gallery' ? 'detail' : `${x.s.id || x.s.kind || ''}|${x.i.path}`;
     render();
   }
   function checkbox(sec, it, on) {
@@ -940,8 +967,8 @@
   }
   function dupActions() {
     return h('div', { class: 'actions-row' },
-      h('button', { class: 'btn', onclick: () => { selectDuplicates('keep'); render(); } }, icon('wand'), '추천대로 고르기'),
-      h('button', { class: 'btn plain', onclick: () => { selectDuplicates('newest'); render(); } }, '최근 것만 남기기'),
+      h('button', { class: 'btn', 'data-quick': 'dup-keep', onclick: () => { selectDuplicates('keep'); QUICK = 'dup-keep'; render(); } }, icon('wand'), '추천대로 고르기'),
+      h('button', { class: 'btn plain', 'data-quick': 'dup-newest', onclick: () => { selectDuplicates('newest'); QUICK = 'dup-newest'; render(); } }, '최근 것만 남기기'),
       h('button', { class: 'btn plain', onclick: clearDupSelection }, '선택 해제'));
   }
 
@@ -1046,7 +1073,7 @@
           h('dt', {}, '분류'), h('dd', {}, sec.group ? '중복 파일' : sec.title)),
         keepBadge(it, on),
         h('div', { class: 'dbtns' },
-          h('button', { class: 'btn' + (on ? '' : ' primary'), onclick: () => { if (toggleItem(sec, it, !on)) render(); } }, icon(on ? 'x' : 'check'), on ? '선택 해제' : '지울 항목으로 고르기'),
+          h('button', { class: 'btn' + (on ? '' : ' primary'), 'data-quick': 'detail', onclick: () => { if (toggleItem(sec, it, !on)) { QUICK = on ? null : 'detail'; render(); } } }, icon(on ? 'x' : 'check'), on ? '선택 해제' : '지울 항목으로 고르기'),
           !it.isDir && iconBtn('eye', '미리보기', () => preview(it.path)),
           iconBtn('finder', 'Finder에서 보기', () => api.reveal(it.path)))));
   }
@@ -1608,7 +1635,7 @@
           h('div', { class: 'tl-title', title: [...T.exts].sort().map((e) => `.${e}`).join(' ') }, [...T.exts].sort().map((e) => `.${e}`).join('  ')),
           h('span', { class: 'tl-sum num' }, fresh ? `${nf.format(T.total)}개 · ${fmt(T.totalSize)}` : '찾는 중이에요')),
         h('div', { class: 'cat-tools' },
-          h('button', { class: 'btn small', id: 'typeAll', disabled: !T.total, onclick: () => selectAllTyped(true) }, icon('check'), `${nf.format(T.total)}개 모두 고르기`),
+          h('button', { class: 'btn small', id: 'typeAll', 'data-quick': 'types', disabled: !T.total, onclick: () => { QUICK = 'types'; selectAllTyped(true); } }, icon('check'), `${nf.format(T.total)}개 모두 고르기`),
           h('button', { class: 'btn small plain', onclick: () => selectAllTyped(false) }, '선택 해제'),
           h('span', { class: 'grow' }),
           picked ? h('span', { class: 'num' }, `이 화면에서 ${nf.format(picked)}개 선택됨`) : null),
@@ -1721,7 +1748,8 @@
                 : rest.length && inRepo ? `작업 폴더 밖 ${nf.format(rest.length)}장을 지우면 ${saves} 절약` : `한 장만 남기면 ${saves} 절약`)),
           // 버튼이 없는 까닭을 버튼 자리에서 바로 알 수 있게 한다
           !rest.length ? h('span', { class: 'save', title: '저장소 작업 폴더의 파일은 실수로 지우지 않도록 자동으로 고르지 않아요. 지우려면 사진을 직접 눌러 주세요. Shift를 누른 채 누르면 그 사이가 함께 선택돼요.' }, '작업 폴더 사진 · 직접 골라 주세요')
-            : h('button', { class: 'btn small', onclick: () => {
+            : h('button', { class: 'btn small', 'data-quick': `photos|${g.keep}`, onclick: () => {
+            QUICK = done ? null : `photos|${g.keep}`;
             for (const f of g.files) toggle(f.path, f.size, !done && f.path !== g.keep && !f.repo);
             render();
           } }, done ? '선택 해제' : inRepo ? '작업 폴더 밖 사진만 고르기' : '추천 한 장만 남기기')),
@@ -1766,6 +1794,8 @@
     // 계층 · 갤러리 보기와 파일 종류 탭은 칸마다 따로 스크롤한다
     const fill = (browsing() && S.view !== 'types' && S.mode !== 'list' && !!NAV) || (S.view === 'types' && !!T.panes); // 계층 · 갤러리는 칸마다 따로 스크롤한다
     main.classList.toggle('fill', fill);
+    // 사진은 넓은 창을 넉넉히 쓰고, 아래쪽 막대와 알림은 늘 내용의 가운데에 맞춘다
+    document.documentElement.style.setProperty('--col', fill ? '100vw' : S.view === 'photos' ? '1560px' : '980px');
     main.replaceChildren(h('div', { class: 'wrap' + (S.animate ? ' fresh' : '') + (fill ? ' fill' : '') }, kids));
     const fresh = S.animate;
     S.animate = false;
@@ -1776,6 +1806,7 @@
     }
     // 지금 보고 있는 항목이 화면 밖이면 보이게 한다
     for (const el of main.querySelectorAll('.col [aria-selected="true"], .strip [aria-selected="true"]')) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    placeQuick();
     renderToolbar();
     renderProgress();
   }

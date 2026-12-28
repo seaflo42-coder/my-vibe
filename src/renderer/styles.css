@@ -101,7 +101,7 @@ nav { display: grid; gap: 4px; padding: 8px; border-radius: 38px; align-self: ce
 .stepper .now i { background: #fff; color: #15161d; box-shadow: none; }
 
 main { overflow-y: auto; padding: 6px 20px 100px 30px; min-width: 0; outline: none; -webkit-mask-image: linear-gradient(#000 calc(100% - 76px), transparent); mask-image: linear-gradient(#000 calc(100% - 76px), transparent); }
-.wrap { max-width: 980px; }
+.wrap { max-width: var(--col, 980px); }
 @keyframes appear { from { opacity: 0; transform: translateY(6px); } }
 .fresh > * { animation: appear .45s var(--ease) backwards; }
 .fresh > :nth-child(2) { animation-delay: 40ms; } .fresh > :nth-child(3) { animation-delay: 80ms; }
@@ -284,7 +284,7 @@ input[type="checkbox"]:active { transform: scale(.9); }
 .empty .btn { margin-top: 16px; }
 
 /* 아래쪽 실행 막대: 창 위에 떠 있는 유리 알약 */
-.actionbar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 22px; border-radius: 99px; background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: var(--specular), 0 0 0 1px rgba(0,0,0,.22), 0 22px 50px -14px rgba(0,0,0,.7); animation: float .45s var(--ease); white-space: nowrap; }
+.actionbar { position: absolute; left: calc(30px + min(var(--col, 980px), 100% - 50px) / 2); bottom: 18px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 22px; border-radius: 99px; background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: var(--specular), 0 0 0 1px rgba(0,0,0,.22), 0 22px 50px -14px rgba(0,0,0,.7); animation: float .45s var(--ease); white-space: nowrap; }
 .actionbar[hidden] { display: none; }
 @keyframes float { from { opacity: 0; transform: translateX(-50%) translateY(14px) scale(.96); } }
 .actionbar .info { padding-right: 10px; display: flex; align-items: baseline; gap: 8px; }
@@ -314,7 +314,7 @@ input[type="checkbox"]:active { transform: scale(.9); }
 @keyframes pop { from { opacity: 0; transform: scale(.92); } }
 
 /* 알림 */
-#toastRoot { position: fixed; left: 104px; right: 0; bottom: 112px; z-index: 9; display: grid; justify-items: center; pointer-events: none; }
+#toastRoot { position: fixed; left: 134px; width: min(var(--col, 980px), 100vw - 170px); bottom: 112px; z-index: 9; display: grid; justify-items: center; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 12px; background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); padding: 8px 8px 8px 18px; border-radius: 99px; box-shadow: var(--specular), 0 0 0 1px rgba(0,0,0,.22), 0 18px 40px -12px rgba(0,0,0,.65); font: var(--t-caption); font-size: 13px; animation: drop .45s var(--ease); max-width: 560px; }
 .toast > span { padding: 6px 8px 6px 0; }
 @keyframes drop { from { opacity: 0; transform: translateY(12px) scale(.96); } }
@@ -536,3 +536,9 @@ main.fill { overflow: hidden; padding-bottom: 90px; -webkit-mask-image: none; ma
 .pmeta .keep { display: inline-block; margin-top: 6px; font: var(--t-micro); padding: 3px 9px; border-radius: 99px; color: #7ee79a; background: rgba(50,215,75,.16); }
 .pmeta .keep.repo { color: #9ecbff; background: rgba(10,132,255,.18); }
 .modal .warnline { display: block; margin-top: 10px; color: #ffc266; }
+/* 고른 자리에서 바로 휴지통으로 옮기는 버튼 */
+.quick { flex: none; white-space: nowrap; animation: quick .25s var(--ease); }
+@keyframes quick { from { opacity: 0; transform: scale(.92); } }
+.pshot .quick { position: absolute; right: 8px; top: 8px; height: 30px; padding: 0 12px 0 10px; box-shadow: 0 6px 18px -4px rgba(0,0,0,.6); }
+/* 넓은 창에서는 묶음의 버튼을 오른쪽 끝이 아니라 사진 가까이에 둔다 */
+@media (min-width: 1400px) { .pgroup .group-head .text { flex: 0 1 300px; } }

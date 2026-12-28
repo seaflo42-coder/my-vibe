@@ -128,6 +128,8 @@ async function run(part) {
     await page.locator('.strip .cellthumb').first().click();
     await page.locator('.strip .cellthumb').last().click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.strip .cellthumb.picked').count(), 4, '갤러리 Shift 범위 선택');
+    assert.match(await page.locator('.dbtns .quick').innerText(), /개 휴지통으로/);
+    await shot('3f-gallery-quick');
     await page.click('#viewSeg [data-mode="columns"]');
     await page.click('.toolsrow button:has-text("선택 해제")');
     const crows = page.locator('.col').nth(1).locator('.crow');
@@ -135,6 +137,8 @@ async function run(part) {
     await crows.first().locator('.text').click();
     await crows.last().locator('.text').click({ modifiers: ['Shift'] });
     assert.strictEqual(await page.locator('.col').nth(1).locator('.crow.picked').count(), await crows.count() - 1, '계층 Shift 범위 선택');
+    assert.ok(await page.locator('.quick').count() <= 1);
+    await shot('3g-columns-quick');
     await page.click('.toolsrow button:has-text("추천대로 고르기")');
     await page.click('#viewSeg [data-mode="list"]');
 
@@ -250,8 +254,30 @@ async function run(part) {
     await snow.scrollIntoViewIfNeeded();
     await settle(600);
     await shot('10d-photos-repo');
+    // 한꺼번에 고르는 버튼을 누르면 바로 곁에 휴지통 버튼이 뜬다
+    assert.match(await snow.locator('.group-head .quick').innerText(), /1개 휴지통으로/);
     await snow.locator('button:has-text("선택 해제")').click();
+    assert.strictEqual(await page.locator('.quick').count(), 0);
     const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
+    // 사진을 하나 고르면 그 사진 안에 휴지통 버튼이 뜨고, 다음 사진을 고르면 그리로 옮겨 간다
+    await sea.locator('.pcard input').nth(1).click();
+    assert.match(await sea.locator('.pcard').nth(1).locator('.quick').innerText(), /1개 휴지통으로/);
+    await sea.locator('.pcard input').nth(2).click();
+    assert.strictEqual(await page.locator('.quick').count(), 1);
+    await settle(500);
+    await shot('10g-photos-quick');
+    await sea.locator('.pcard').nth(2).locator('.quick').click();
+    assert.match(await page.locator('.modal').innerText(), /2개 항목/);
+    await page.click('.modal .btn:has-text("취소")');
+    assert.strictEqual(await sea.locator('.pcard.picked').count(), 2, '버튼을 눌러도 고른 것은 그대로');
+    await sea.locator('.pcard input').nth(2).click();
+    assert.strictEqual(await page.locator('.quick').count(), 0, '해제한 자리에는 뜨지 않음');
+    await sea.locator('.pcard input').nth(1).click();
+    // 아래쪽 막대는 내용의 가운데에 있다
+    await sea.locator('.pcard input').nth(1).click();
+    const mid = await page.evaluate(() => ['.wrap', '#actionbar'].map((q) => { const r = document.querySelector(q).getBoundingClientRect(); return r.left + r.width / 2; }));
+    assert.ok(Math.abs(mid[0] - mid[1]) < 12, `막대 위치 ${mid}`);
+    await sea.locator('.pcard input').nth(1).click();
     // Shift: 여러 묶음에 걸쳐 고르되, 사이에 낀 추천 사진과 작업 폴더 사진은 건너뛰고 알려 준다
     const picked = async () => (await page.locator('.pcard.picked .name').allInnerTexts()).sort();
     const shift = { modifiers: ['Shift'] };
