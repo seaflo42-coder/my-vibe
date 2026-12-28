@@ -244,6 +244,30 @@ async function run(part) {
     assert.deepStrictEqual(await names(), [['IMG_2041 작게.png', 'IMG_2041.png', 'IMG_2042.png'], ['IMG_2107.png', 'IMG_2108.png'], ['dune-1.png', 'dune-2.png'], ['snow-1.png', 'snow-2.png', 'snow-3.png']], '비슷한 사진끼리만 묶고, 혼자인 사진은 넣지 않음');
     await settle(1500);
     await shot('10b-photos');
+    // 순서 바꾸기 · 검색 · 작업 폴더 묶음 숨기기
+    const heads = () => page.locator('.pgroup').evaluateAll((gs) => gs.map((g) => g.querySelector('.pmeta .name').textContent.split(/[_-]/)[0]));
+    const bySize = await heads();
+    await page.click('[data-sort="old"]');
+    assert.strictEqual((await heads())[0], 'dune', '오래된 순');
+    assert.strictEqual(await page.locator('[data-sort][aria-pressed="true"]').getAttribute('data-sort'), 'old');
+    await settle(500);
+    await shot('10h-photos-sort');
+    await page.click('[data-sort="new"]');
+    assert.strictEqual((await heads()).pop(), 'dune', '최신순');
+    await page.click('[data-sort="count"]');
+    const many = await page.locator('.pgroup').evaluateAll((gs) => gs.map((g) => g.querySelectorAll('.pcard').length));
+    assert.deepStrictEqual(many, [...many].sort((x, y) => y - x), '장수 많은 순');
+    await page.click('[data-sort="size"]');
+    assert.deepStrictEqual(await heads(), bySize);
+    await page.click('#photoHideRepo');
+    assert.ok(!(await heads()).includes('dune') && (await heads()).length === 3, '작업 폴더 사진뿐인 묶음 숨기기');
+    await page.click('#photoHideRepo');
+    await page.click('#searchBtn');
+    await page.fill('#searchInput', 'snow-3');
+    assert.deepStrictEqual(await heads(), ['snow'], '사진 이름으로 검색');
+    await page.fill('#searchInput', '없는이름');
+    await page.click('.empty button:has-text("검색 지우기")');
+    assert.strictEqual((await heads()).length, 4);
     // 작업 폴더 사진: 전부 그 안이면 버튼 대신 까닭을, 일부만 그 안이면 밖의 것만 고르는 버튼을 보여준다
     const dune = page.locator('.pgroup', { hasText: 'dune-1.png' });
     assert.strictEqual(await dune.locator('.group-head button').count(), 0);

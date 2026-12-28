@@ -124,7 +124,10 @@ function makeHome({ photos = false } = {}) {
   write(path.join(home, 'Documents/design/logo.ai'), crypto.randomBytes(200 * 1000));
   write(path.join(home, 'Documents/design/poster.psd'), crypto.randomBytes(1500 * 1000));
   write(path.join(home, 'Documents/design/icon.eps'), crypto.randomBytes(20 * 1000));
-  if (photos) for (const [n, data] of Object.entries(photoSet())) write(path.join(home, 'Pictures/여행', n), data);
+  if (photos) {
+    for (const [n, data] of Object.entries(photoSet())) write(path.join(home, 'Pictures/여행', n), data);
+    for (const n of ['dune-1.png', 'dune-2.png']) age(path.join(home, 'Projects/site/assets', n), 900); // 날짜 순서 확인용: 가장 오래된 묶음
+  }
   write(path.join(home, 'Movies/clip.mp4'), crypto.randomBytes(1200 * 1000));
   // 앱 탭 확인용: 오래 안 쓴 앱 하나와 그 관련 파일, 그리고 이미 지운 앱이 남긴 파일
   write(path.join(home, 'Applications/Old Tool.app/Contents/Info.plist'),

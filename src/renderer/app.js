@@ -461,7 +461,7 @@
       }
     } else if (S.view === 'photos') {
       kids.push(h('h1', {}, '비슷한 사진'));
-      if (P.state === 'done' && P.groups.length) kids.push(h('span', { class: 'sub num' }, `묶음 ${nf.format(P.groups.length)}개 · 사진 ${nf.format(P.looked)}장 비교`));
+      if (P.state === 'done' && P.groups.length) kids.push(h('span', { class: 'sub num' }, photoList().length < P.groups.length ? `묶음 ${nf.format(P.groups.length)}개 가운데 ${nf.format(photoList().length)}개` : `묶음 ${nf.format(P.groups.length)}개 · 사진 ${nf.format(P.looked)}장 비교`));
       kids.push(h('span', { class: 'grow' }));
       if (P.state === 'run') kids.push(h('button', { class: 'btn', onclick: cancelPhotos }, icon('stop'), '중단'));
       else if (P.state === 'done') kids.push(h('button', { class: 'btn', onclick: startPhotos }, icon('again'), '다시 비교'));
@@ -1162,13 +1162,14 @@
     }
     return S.mode === 'columns' ? viewColumns(secs, kind) : S.mode === 'gallery' ? viewGallery(secs, kind) : viewList(secs, kind);
   }
-  const browsing = () => (S.view === 'dups' || S.view === 'reco' || S.view === 'types') && !!S.result && !S.scanning;
+  const browsing = () => (S.view === 'dups' || S.view === 'reco' || S.view === 'types' || (S.view === 'photos' && P.state === 'done' && P.groups.length > 0)) && !!S.result && !S.scanning;
 
   // ---------- 검색 · 보기 방식 ----------
   function setQuery(v) {
     S.query = v;
     if ($('searchInput').value !== v) $('searchInput').value = v;
     $('searchBox').classList.toggle('has-text', !!v);
+    P.shown = 20;
     renderMain();
   }
   function openSearch(open) {
@@ -1199,7 +1200,7 @@
   }
   function renderTools() {
     $('tbTools').hidden = !browsing();
-    $('viewSeg').hidden = S.view === 'types'; // 파일 종류 탭은 목록 한 가지로만 본다 (검색은 쓸 수 있다)
+    $('viewSeg').hidden = S.view === 'types' || S.view === 'photos'; // 보기가 한 가지뿐인 탭 (검색은 쓸 수 있다)
     for (const b of $('viewSeg').children) b.setAttribute('aria-pressed', String(b.dataset.mode === S.mode));
   }
   // 계층 · 갤러리에서의 키보드: 화살표로 이동, 스페이스로 미리보기, 리턴으로 고르기
@@ -1658,6 +1659,49 @@
   // 똑같지는 않지만 거의 같은 사진(이어서 찍은 것, 크기만 줄인 것 등)을 나란히 보여준다.
   // 어느 것이 나은지는 사람만 알 수 있으므로, 전체를 한꺼번에 고르는 버튼은 일부러 두지 않는다.
   const P = { state: 'idle', level: 'same', count: null, groups: [], frames: 0, looked: 0, prog: null, shown: 20 };
+  // 묶음이 수만 개여도 볼 것부터 볼 수 있도록: 순서, 검색, 직접 골라야 하는 작업 폴더 묶음 숨기기
+  const PHOTO_SORTS = {
+    size: ['크기 큰 순', '지우면 공간이 많이 늘어나는 묶음부터', (g) => g.files.reduce((n, f) => n + (f.path === g.keep ? 0 : f.size), 0)],
+    new: ['최신순', '가장 최근 사진이 들어 있는 묶음부터', (g) => Math.max(...g.files.map((f) => f.mtimeMs || 0))],
+    old: ['오래된 순', '가장 오래된 사진이 들어 있는 묶음부터', (g) => -Math.min(...g.files.map((f) => f.mtimeMs || Infinity))],
+    count: ['장수 많은 순', '비슷한 사진이 많은 묶음부터', (g) => g.files.length],
+  };
+  P.sort = 'size'; P.hideRepo = false; P.cache = null;
+  try {
+    const v = localStorage.getItem('photoSort'); if (PHOTO_SORTS[v]) P.sort = v;
+    P.hideRepo = localStorage.getItem('photoHideRepo') === '1';
+  } catch { /* 기본값 사용 */ }
+  const onlyRepo = (g) => g.files.every((f) => f.repo || f.path === g.keep); // 한꺼번에 고를 수 있는 사진이 없는 묶음
+  function photoList() {
+    const key = `${P.sort}|${P.hideRepo}|${query()}`;
+    if (P.cache && P.cache.key === key && P.cache.from === P.groups) return P.cache.list;
+    const [, , val] = PHOTO_SORTS[P.sort];
+    const list = P.groups
+      .filter((g) => !(P.hideRepo && onlyRepo(g)) && g.files.some((f) => matches(f.path)))
+      .map((g) => ({ g, v: val(g), size: PHOTO_SORTS.size[2](g) }))
+      .sort((a, b) => b.v - a.v || b.size - a.size)
+      .map((x) => x.g);
+    P.cache = { key, from: P.groups, list };
+    return list;
+  }
+  function setPhotoView(set) {
+    Object.assign(P, set, { shown: 20 });
+    try { localStorage.setItem('photoSort', P.sort); localStorage.setItem('photoHideRepo', P.hideRepo ? '1' : '0'); } catch { /* 저장 못 해도 괜찮음 */ }
+    renderMain();
+    $('main').scrollTop = 0;
+  }
+  function photoTools() {
+    return h('div', { class: 'toolsrow photo-tools' },
+      h('div', { class: 'sortchips', role: 'group', 'aria-label': '정렬' }, h('span', { class: 'lbl' }, '정렬'),
+        Object.entries(PHOTO_SORTS).map(([k, [label, hint]]) => h('button', {
+          class: 'sh chip' + (P.sort === k ? ' on' : ''), 'data-sort': k, 'aria-pressed': String(P.sort === k), title: hint, onclick: () => setPhotoView({ sort: k }),
+        }, label))),
+      h('span', { class: 'grow' }),
+      P.groups.some(onlyRepo) && h('button', {
+        class: 'sh chip' + (P.hideRepo ? ' on' : ''), id: 'photoHideRepo', 'aria-pressed': String(P.hideRepo),
+        title: '저장소 작업 폴더의 사진뿐이라 직접 골라야 하는 묶음을 목록에서 감춰요', onclick: () => setPhotoView({ hideRepo: !P.hideRepo }),
+      }, P.hideRepo && icon('check'), '작업 폴더 묶음 숨기기'));
+  }
   function resetPhotos() { Object.assign(P, { state: 'idle', count: null, groups: [], frames: 0, looked: 0, prog: null, shown: 20 }); }
   function takePhotos(res) {
     if (!res) return false;
@@ -1734,7 +1778,15 @@
     if (!P.groups.length) {
       return [...out, emptyState('done', '비슷한 사진이 없어요', P.level === 'same' ? '"비슷한 것까지"를 누르면 조금 더 다른 사진도 찾아봐요.' : `사진 ${nf.format(P.looked)}장을 비교했어요.`), frames];
     }
-    for (const g of P.groups.slice(0, P.shown)) {
+    const list = photoList();
+    out.push(photoTools());
+    if (!list.length) {
+      out.push(h('div', { class: 'empty' }, h('div', { class: 'orb' }, icon('search')), h('h2', {}, '보여줄 묶음이 없어요'),
+        h('p', {}, query() ? `"${S.query.trim()}"에 맞는 이름이나 폴더가 없어요.` : '남은 묶음은 모두 작업 폴더 사진이에요.'),
+        h('button', { class: 'btn', onclick: () => { if (query()) setQuery(''); else setPhotoView({ hideRepo: false }); } }, query() ? '검색 지우기' : '작업 폴더 묶음 보기')));
+      return out;
+    }
+    for (const g of list.slice(0, P.shown)) {
       const picked = g.files.filter((f) => S.selected.has(f.path));
       const rest = g.files.filter((f) => f.path !== g.keep && !f.repo);
       const inRepo = g.files.filter((f) => f.path !== g.keep && f.repo).length; // 작업 폴더 안이라 한꺼번에 고르지 않는 사진
@@ -1755,7 +1807,7 @@
           } }, done ? '선택 해제' : inRepo ? '작업 폴더 밖 사진만 고르기' : '추천 한 장만 남기기')),
         h('div', { class: 'pgrid' }, g.files.map((f) => photoCard(g, f, S.selected.has(f.path))))));
     }
-    if (P.groups.length > P.shown) out.push(h('div', { class: 'more' }, h('button', { class: 'btn', onclick: () => { P.shown += 40; renderMain(); } }, `묶음 ${nf.format(P.groups.length - P.shown)}개 더 보기`)));
+    if (list.length > P.shown) out.push(h('div', { class: 'more' }, h('button', { class: 'btn', onclick: () => { P.shown += 40; renderMain(); } }, `묶음 ${nf.format(list.length - P.shown)}개 더 보기`)));
     out.push(frames, h('p', { class: 'foot' }, limits));
     return out;
   }
@@ -1792,7 +1844,7 @@
     const kids = S.view === 'home' ? viewHome() : S.view === 'opt' ? viewOptimize() : S.view === 'apps' ? viewApps() : S.view === 'types' ? viewTypes() : S.view === 'photos' ? viewPhotos() : viewBrowse(S.view);
     watchOptimize();
     // 계층 · 갤러리 보기와 파일 종류 탭은 칸마다 따로 스크롤한다
-    const fill = (browsing() && S.view !== 'types' && S.mode !== 'list' && !!NAV) || (S.view === 'types' && !!T.panes); // 계층 · 갤러리는 칸마다 따로 스크롤한다
+    const fill = (browsing() && S.view !== 'types' && S.view !== 'photos' && S.mode !== 'list' && !!NAV) || (S.view === 'types' && !!T.panes); // 계층 · 갤러리는 칸마다 따로 스크롤한다
     main.classList.toggle('fill', fill);
     // 사진은 넓은 창을 넉넉히 쓰고, 아래쪽 막대와 알림은 늘 내용의 가운데에 맞춘다
     document.documentElement.style.setProperty('--col', fill ? '100vw' : S.view === 'photos' ? '1560px' : '980px');

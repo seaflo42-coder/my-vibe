@@ -542,3 +542,5 @@ main.fill { overflow: hidden; padding-bottom: 90px; -webkit-mask-image: none; ma
 .pshot .quick { position: absolute; right: 8px; top: 8px; height: 30px; padding: 0 12px 0 10px; box-shadow: 0 6px 18px -4px rgba(0,0,0,.6); }
 /* 넓은 창에서는 묶음의 버튼을 오른쪽 끝이 아니라 사진 가까이에 둔다 */
 @media (min-width: 1400px) { .pgroup .group-head .text { flex: 0 1 300px; } }
+.photo-tools { flex-wrap: wrap; padding: 0 10px; }
+.photo-tools .sh svg { width: 13px; height: 13px; stroke-width: 2.6; }
