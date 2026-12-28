@@ -1679,16 +1679,21 @@
     for (const g of P.groups.slice(0, P.shown)) {
       const picked = g.files.filter((f) => S.selected.has(f.path));
       const rest = g.files.filter((f) => f.path !== g.keep && !f.repo);
+      const inRepo = g.files.filter((f) => f.path !== g.keep && f.repo).length; // 작업 폴더 안이라 한꺼번에 고르지 않는 사진
+      const saves = fmt((rest.length ? rest : g.files.filter((f) => f.path !== g.keep)).reduce((n, f) => n + f.size, 0));
       const done = rest.length > 0 && rest.every((f) => S.selected.has(f.path)) && !S.selected.has(g.keep);
       out.push(h('section', { class: 'box pgroup' },
         h('div', { class: 'group-head' },
           h('div', { class: 'text' }, h('div', { class: 'title num' }, `비슷한 사진 ${nf.format(g.files.length)}장`),
             h('div', { class: 'sub num' }, picked.length === g.files.length ? h('span', { class: 'warnt' }, '이 묶음의 사진이 모두 지워져요')
-              : picked.length ? `${nf.format(picked.length)}장 · ${fmt(picked.reduce((n, f) => n + f.size, 0))} 선택됨` : `한 장만 남기면 ${fmt(g.files.reduce((n, f) => n + (f.path === g.keep ? 0 : f.size), 0))} 절약`)),
-          rest.length > 0 && h('button', { class: 'btn small', onclick: () => {
+              : picked.length ? `${nf.format(picked.length)}장 · ${fmt(picked.reduce((n, f) => n + f.size, 0))} 선택됨`
+                : rest.length && inRepo ? `작업 폴더 밖 ${nf.format(rest.length)}장을 지우면 ${saves} 절약` : `한 장만 남기면 ${saves} 절약`)),
+          // 버튼이 없는 까닭을 버튼 자리에서 바로 알 수 있게 한다
+          !rest.length ? h('span', { class: 'save', title: '저장소 작업 폴더의 파일은 실수로 지우지 않도록 한꺼번에 고르지 않아요. 지우려면 사진을 하나씩 눌러 주세요.' }, '작업 폴더 사진 · 하나씩 골라 주세요')
+            : h('button', { class: 'btn small', onclick: () => {
             for (const f of g.files) toggle(f.path, f.size, !done && f.path !== g.keep && !f.repo);
             render();
-          } }, done ? '선택 해제' : '추천 한 장만 남기기')),
+          } }, done ? '선택 해제' : inRepo ? '작업 폴더 밖 사진만 고르기' : '추천 한 장만 남기기')),
         h('div', { class: 'pgrid' }, g.files.map((f) => photoCard(g, f, S.selected.has(f.path))))));
     }
     if (P.groups.length > P.shown) out.push(h('div', { class: 'more' }, h('button', { class: 'btn', onclick: () => { P.shown += 40; renderMain(); } }, `묶음 ${nf.format(P.groups.length - P.shown)}개 더 보기`)));

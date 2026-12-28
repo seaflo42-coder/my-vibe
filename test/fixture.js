@@ -35,6 +35,8 @@ function png(w, h, at) {
 const SCENES = {
   sea: { sky: [250, 170, 120], low: [255, 214, 150], hill: [58, 74, 120], land: [30, 60, 104], sun: [0.68, 0.36], f: 5 },
   hill: { sky: [96, 156, 226], low: [206, 228, 246], hill: [74, 128, 84], land: [46, 92, 52], sun: [0.24, 0.2], f: 9 },
+  snow: { sky: [176, 196, 216], low: [236, 240, 246], hill: [150, 170, 196], land: [244, 247, 250], sun: [0.5, 0.12], f: 17 },
+  dune: { sky: [120, 200, 200], low: [240, 226, 180], hill: [206, 142, 84], land: [150, 88, 52], sun: [0.12, 0.42], f: 3 },
   night: { sky: [22, 24, 62], low: [92, 62, 122], hill: [26, 26, 48], land: [12, 14, 28], sun: [0.8, 0.18], f: 13 },
 };
 function photo(name, w, h, shift = 0) {
@@ -56,6 +58,10 @@ function photoSet() {
     'IMG_2041.png': photo('sea', 1200, 900), 'IMG_2042.png': photo('sea', 1200, 900, 0.004), 'IMG_2041 작게.png': photo('sea', 640, 480),
     'IMG_2107.png': photo('hill', 1200, 900), 'IMG_2108.png': photo('hill', 1200, 900, 0.004),
     'IMG_2300.png': photo('night', 1200, 900),
+    // 작업 폴더(저장소)와 얽힌 묶음: 전부 저장소 안 / 일부만 저장소 안
+    '../../Projects/site/assets/dune-1.png': photo('dune', 800, 600), '../../Projects/site/assets/dune-2.png': photo('dune', 800, 600, 0.004),
+    '../../Projects/site/assets/snow-1.png': photo('snow', 800, 600), '../../Projects/site/assets/snow-2.png': photo('snow', 800, 600, 0.004),
+    'snow-3.png': photo('snow', 800, 600, 0.002),
   };
   return pictures;
 }

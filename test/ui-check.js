@@ -216,17 +216,28 @@ async function run(part) {
 
     // 비슷한 사진 탭: 비교 → 묶음 → 한 장만 남기기 → 휴지통
     await page.click('.nav-item:has-text("사진")');
-    await page.waitForSelector('.tier:has-text("사진 6장")');
+    await page.waitForSelector('.tier:has-text("사진 11장")');
     await settle(500);
     await shot('10-photos-start');
     await page.click('#photoBtn');
     await page.waitForSelector('.pgroup', { timeout: 60000 });
     const names = async () => (await page.locator('.pgroup').evaluateAll((gs) => gs.map((g) => [...g.querySelectorAll('.pmeta .name')].map((n) => n.textContent).sort()))).sort((x, y) => (x[0] < y[0] ? -1 : 1));
     await page.click('.seg [data-level="near"]');
-    await page.waitForFunction(() => document.querySelector('.seg [data-level="near"]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('.pgroup').length === 2);
-    assert.deepStrictEqual(await names(), [['IMG_2041 작게.png', 'IMG_2041.png', 'IMG_2042.png'], ['IMG_2107.png', 'IMG_2108.png']], '비슷한 사진끼리만 묶고, 혼자인 사진은 넣지 않음');
+    await page.waitForFunction(() => document.querySelector('.seg [data-level="near"]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('.pgroup').length === 4);
+    assert.deepStrictEqual(await names(), [['IMG_2041 작게.png', 'IMG_2041.png', 'IMG_2042.png'], ['IMG_2107.png', 'IMG_2108.png'], ['dune-1.png', 'dune-2.png'], ['snow-1.png', 'snow-2.png', 'snow-3.png']], '비슷한 사진끼리만 묶고, 혼자인 사진은 넣지 않음');
     await settle(1500);
     await shot('10b-photos');
+    // 작업 폴더 사진: 전부 그 안이면 버튼 대신 까닭을, 일부만 그 안이면 밖의 것만 고르는 버튼을 보여준다
+    const dune = page.locator('.pgroup', { hasText: 'dune-1.png' });
+    assert.strictEqual(await dune.locator('.group-head button').count(), 0);
+    assert.ok((await dune.locator('.group-head').innerText()).includes('하나씩 골라 주세요'));
+    const snow = page.locator('.pgroup', { hasText: 'snow-3.png' });
+    await snow.locator('button:has-text("작업 폴더 밖 사진만 고르기")').click();
+    assert.deepStrictEqual(await snow.locator('.pcard.picked .name').allInnerTexts(), ['snow-3.png']);
+    await snow.scrollIntoViewIfNeeded();
+    await settle(600);
+    await shot('10d-photos-repo');
+    await snow.locator('button:has-text("선택 해제")').click();
     const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
     assert.ok(!(await sea.locator('.pcard:has(.keep)').innerText()).includes('작게'), '화소가 많은 사진을 남길 사진으로 추천');
     await sea.locator('button:has-text("한 장만 남기기")').click();
@@ -242,14 +253,15 @@ async function run(part) {
     assert.ok((await page.locator('.modal li').innerText()).includes('비슷한 사진'));
     await page.click('.modal .btn.primary');
     await page.waitForSelector('.toast:has-text("2개 항목을 휴지통으로 옮겼어요")', { timeout: 30000 });
-    assert.strictEqual(await page.locator('.pgroup').count(), 1, '한 장만 남은 묶음은 사라지고, 탭에 그대로 머묾');
+    assert.strictEqual(await page.locator('.pgroup').count(), 3, '한 장만 남은 묶음은 사라지고, 탭에 그대로 머묾');
     assert.strictEqual(fs.readdirSync(path.join(home, 'Pictures/여행')).filter((n) => n.startsWith('IMG_204')).length, 1);
     // 비슷한 정도를 바꿔 다시 묶어도, 치운 사진이 되살아나지 않는다
     await page.click('.seg [data-level="same"]');
     await page.waitForFunction(() => document.querySelector('.seg [data-level="same"]').getAttribute('aria-pressed') === 'true');
     await page.click('.seg [data-level="near"]');
     await page.waitForFunction(() => document.querySelector('.seg [data-level="near"]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('.pgroup').length > 0);
-    assert.deepStrictEqual(await names(), [['IMG_2107.png', 'IMG_2108.png']]);
+    assert.ok(!(await names()).flat().some((n) => n.startsWith('IMG_204')));
+    assert.ok((await names()).some((g) => g.includes('IMG_2107.png')));
 
     // 앱 탭: 안 쓰는 앱과, 지운 앱이 남긴 파일
     await page.click('.nav-item:has-text("앱")');
