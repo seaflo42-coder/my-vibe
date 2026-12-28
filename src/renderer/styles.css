@@ -314,7 +314,7 @@ input[type="checkbox"]:active { transform: scale(.9); }
 @keyframes pop { from { opacity: 0; transform: scale(.92); } }
 
 /* 알림 */
-#toastRoot { position: fixed; left: 104px; right: 0; bottom: 96px; z-index: 9; display: grid; justify-items: center; pointer-events: none; }
+#toastRoot { position: fixed; left: 104px; right: 0; bottom: 112px; z-index: 9; display: grid; justify-items: center; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 12px; background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); padding: 8px 8px 8px 18px; border-radius: 99px; box-shadow: var(--specular), 0 0 0 1px rgba(0,0,0,.22), 0 18px 40px -12px rgba(0,0,0,.65); font: var(--t-caption); font-size: 13px; animation: drop .45s var(--ease); max-width: 560px; }
 .toast > span { padding: 6px 8px 6px 0; }
 @keyframes drop { from { opacity: 0; transform: translateY(12px) scale(.96); } }

@@ -885,7 +885,7 @@
       if (on && r.it.repo && !repoToo) { if (r !== from) skipped++; continue; }
       r.apply(on);
     }
-    if (skipped) toast(`작업 폴더 안의 파일 ${nf.format(skipped)}개는 건너뛰었어요. 함께 고르려면 시작과 끝을 모두 작업 폴더 파일로 눌러 주세요.`);
+    if (skipped) toast(`작업 폴더 안의 파일 ${nf.format(skipped)}개는 건너뛰었어요. 처음과 끝을 모두 작업 폴더 파일로 누르면 함께 골라요.`);
   }
   /** 체크 상자를 눌렀을 때: Shift를 누르고 있었으면 앞서 누른 줄부터 여기까지 처리하고 true */
   function rangePick(key, on) {
