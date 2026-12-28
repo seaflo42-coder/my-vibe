@@ -202,6 +202,17 @@ test('안전 검사: 수만 개를 한꺼번에 골라도 금방 끝난다', asy
   fs.rmSync(dir, { recursive: true });
 });
 
+test('안전 검사: 화면에 다 보이지 않는 중복 묶음도 사본 하나는 꼭 남긴다', async () => {
+  const r = await runScan({ home, roots: [], minDupSize: MB, useBirthtime: false, maxGroups: 1 });
+  assert.strictEqual(r.groups.length, 1);
+  assert.ok(r.moreGroups.length >= 1);
+  const files = r.moreGroups[0].files;
+  const c = { home, roots: [home], known: new Map(files.map((f) => [f.path, f])), dupGroups: [...r.groups, ...r.moreGroups] };
+  const out = await validateDeletion(files.map((f) => f.path), c);
+  assert.strictEqual(out.ok.length, files.length - 1);
+  assert.strictEqual(out.rejected[0].path, r.moreGroups[0].keep);
+});
+
 test('안전 검사: 검사 뒤에 바뀐 파일은 지우지 않는다', async () => {
   const c = ctx();
   const p = path.join(home, 'Downloads/Installer.dmg');

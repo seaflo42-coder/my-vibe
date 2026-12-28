@@ -77,6 +77,7 @@ async function loadScan(dir, home) {
       return st.isDirectory() ? !!f.isDir : st.size === f.size && st.mtimeMs === f.mtimeMs;
     } catch { return false; }
   };
+  // 화면에 보이지 않는 묶음은 그대로 둔다. 지우기 직전의 안전 검사가 지금 상태를 다시 확인한다
   const flat = await keepIf(result.groups.flatMap((g) => g.files), same);
   const alive = new Set(flat.map((f) => f.path));
   result.groups = result.groups

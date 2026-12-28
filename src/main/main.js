@@ -82,8 +82,10 @@ function rememberScan(result) {
   }
   // 확장자별 파일 목록은 앱 본체가 갖고 있다가, 화면이 달라는 만큼만 건넨다
   const typeFiles = new Map(Object.entries(result.typeFiles || {}));
+  const dupGroups = [...result.groups, ...(result.moreGroups || [])];
   delete result.typeFiles;
-  lastScan = { roots: result.roots, known, dupGroups: result.groups, typeFiles };
+  delete result.moreGroups;
+  lastScan = { roots: result.roots, known, dupGroups, typeFiles };
   typedCache = null;
   photos.run++; photos.items = null; // 사진 비교는 새 결과를 기준으로 다시 해야 한다
 }

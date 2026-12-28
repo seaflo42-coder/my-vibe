@@ -8,9 +8,8 @@ const { cloneIds, realWaste } = require('./clones');
 const { TYPE_GROUPS, EXT_SET, indexByType, summarize } = require('./filetypes');
 
 const KEEP_MIN = 100 * 1000; // 이보다 작은 파일은 정리 효과가 거의 없어 기억하지 않음
-const MAX_GROUPS = 1500;
 
-async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = true, onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds }) {
+async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = true, onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds, maxGroups = 1500 }) {
   const started = Date.now();
   const files = [];
   const scanRoots = roots && roots.length ? roots : [home];
@@ -53,13 +52,15 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = t
   const byExt = indexByType(files);
   const typeFiles = {};
   for (const [e, arr] of byExt) typeFiles[e] = arr.map(slim);
-  const groups = allGroups.slice(0, MAX_GROUPS).map((g) => ({ ...g, keep: pickOriginal(g.files).path, files: g.files.map(slim) }));
+  const groups = allGroups.slice(0, maxGroups).map((g) => ({ ...g, keep: pickOriginal(g.files).path, files: g.files.map(slim) }));
   return {
     roots: scanRoots,
     typeGroups: TYPE_GROUPS,
     types: summarize(byExt),
     typeFiles,
     groups,
+    // 화면에는 다 못 보여줘도, "사본 하나는 꼭 남긴다"는 보호는 모든 묶음에 걸려야 한다
+    moreGroups: allGroups.slice(maxGroups).map((g) => ({ keep: pickOriginal(g.files).path, files: g.files.map(slim) })),
     categories,
     summary: {
       files: walkStats.files,
