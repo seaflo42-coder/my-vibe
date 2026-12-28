@@ -23,6 +23,16 @@ async function run(part) {
   const nest = require('path').join(home, 'Library/Caches/com.example.app/previews');
   require('fs').mkdirSync(nest, { recursive: true });
   for (const [n, size] of [['one.bin', 700000], ['two.bin', 300000]]) require('fs').writeFileSync(require('path').join(nest, n), require('crypto').randomBytes(size));
+  if (part === 'find') {
+    // 오래된 다운로드의 폴더 깊숙이 든 파일. 한글 이름 하나는 맥처럼 자모로 나눠 적는다(NFD)
+    const old = path.join(home, 'Downloads/2023 목업 자료');
+    fs.mkdirSync(path.join(old, '제품/컵'), { recursive: true });
+    const put = (n, size) => fs.writeFileSync(path.join(old, n), require('crypto').randomBytes(size));
+    put('제품/컵/white_mug_front.png', 900000); put('제품/컵/plate.png', 400000); put('제품/set-MUG-04.zip', 700000); put('안내.txt', 2000);
+    put(`제품/${'머그컵 시안.psd'.normalize('NFD')}`, 500000);
+    const t = new Date(Date.now() - 400 * 86400000);
+    for (const p of ['제품/컵/white_mug_front.png', '제품/컵/plate.png', '제품/set-MUG-04.zip', '안내.txt', `제품/${'머그컵 시안.psd'.normalize('NFD')}`, '제품/컵', '제품', '']) fs.utimesSync(path.join(old, p), t, t);
+  }
   // 새 버전 알림 확인용: 내려받기 페이지 대신 답해 주는 가짜 서버
   const feed = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ tag_name: feed.version })); });
   feed.version = 'v99.1.0';

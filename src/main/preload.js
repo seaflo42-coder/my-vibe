@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('api', {
   onFolderSize: on('folder:size'),
   folderPeek: (dir) => ipcRenderer.invoke('folder:peek', dir),
   onFolderKid: on('folder:kid'),
+  folderFind: (o) => ipcRenderer.invoke('folder:find', o),
+  onFolderFound: on('folder:found'),
   reveal: (p) => ipcRenderer.invoke('files:reveal', p),
   thumb: (p, size) => ipcRenderer.invoke('files:thumb', p, size),
   preview: (p) => ipcRenderer.invoke('files:preview', p),

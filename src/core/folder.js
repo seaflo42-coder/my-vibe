@@ -119,4 +119,4 @@ async function examine(paths, { home, roots = [], dupGroups = [], allow }) {
   return { ok, blocked, files: ok.reduce((n, x) => n + x.files, 0), size: ok.reduce((n, x) => n + x.size, 0), copies, last, repo, cloud: ok.filter((x) => x.path.startsWith(path.join(home, CLOUD) + '/')).length };
 }
 
-module.exports = { guard, listFolder, examine, crumbs, LIBRARY };
+module.exports = { insideRepo, guard, listFolder, examine, crumbs, LIBRARY };

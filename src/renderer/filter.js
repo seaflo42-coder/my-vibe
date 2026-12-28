@@ -16,6 +16,23 @@
   const FOLDER_KO = { Desktop: '데스크탑', Documents: '문서', Downloads: '다운로드', Pictures: '그림', Movies: '동영상', Music: '음악', Public: '공용', Library: '라이브러리', Applications: '응용 프로그램', '.Trash': '휴지통' };
   const EMPTY = { size: 'all', date: 'all', place: 'all', kind: 'all', safety: 'all', repo: false };
 
+  // ---------- 검색 ----------
+  /** 맥은 한글 이름을 자모로 나눠 적어 둘 때가 있어("한"이 ㅎ·ㅏ·ㄴ), 그대로 견주면 같은 글자도 다르게 나온다. 합친 꼴의 소문자로 맞춘다 */
+  const norm = (s) => (/[^\x00-\x7f]/.test(s) ? s.normalize('NFC') : s).toLowerCase();
+  /** 검색어를 띄어쓰기로 나눈 낱말. 모두 들어 있어야 찾은 것으로 친다. 끝에 홀로 남은 자모는 아직 치는 중인 글자라 뺀다 */
+  const words = (q) => norm(q).replace(/[\u1100-\u11ff\u3131-\u318e]+$/, '').split(/\s+/).filter(Boolean);
+  /** 검색할 글: 홈부터의 경로와, Finder에서 보이는 우리말 폴더 이름 ("다운로드"로도 ~/Downloads를 찾게) */
+  function hay(p, home) {
+    if (!home || !(p === home || p.startsWith(home + '/'))) return norm(p);
+    const rest = p.slice(home.length);
+    const cut = rest.indexOf('/', 1);
+    const ko = rest.startsWith('/Library/Mobile Documents/') ? 'icloud drive' : FOLDER_KO[cut < 0 ? rest.slice(1) : rest.slice(1, cut)];
+    return norm('~' + rest) + (ko ? '\n' + ko : '');
+  }
+  const has = (text, ws) => ws.every((w) => text.includes(w));
+  /** 낱말이 모두 들어 있는지. name은 경로와 따로 보여주는 이름 (앱 이름 등) */
+  const finds = (p, ws, home, name) => !ws.length || has(hay(p, home) + (name ? '\n' + norm(name) : ''), ws);
+
   /** 파일이 있는 큰 위치: 홈 폴더 바로 아래 폴더, iCloud Drive, 외장 디스크 */
   function placeOf(path, home) {
     if (home && path.startsWith(home + '/')) {
@@ -78,6 +95,6 @@
     const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
     return KIND_BY_EXT.get(ext) || (ext && ext.length <= 6 ? `${ext.toUpperCase()} 파일` : '파일');
   }
-  const api = { nameKinds, kindOf, SIZES, DATES, EMPTY, placeOf, placeLabel, passes, isOn, countPlaces };
+  const api = { norm, words, hay, has, finds, nameKinds, kindOf, SIZES, DATES, EMPTY, placeOf, placeLabel, passes, isOn, countPlaces };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FILTER = api;
 })(typeof window === 'undefined' ? globalThis : window);

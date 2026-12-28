@@ -9,7 +9,7 @@ const { TYPE_GROUPS, EXT_SET, indexByType, summarize } = require('./filetypes');
 
 const KEEP_MIN = 100 * 1000; // 이보다 작은 파일은 정리 효과가 거의 없어 기억하지 않음
 
-async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = true, onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds, maxGroups = 20000 }) {
+async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = process.platform === 'darwin', onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds, maxGroups = 20000 }) {
   const started = Date.now();
   const files = [];
   const scanRoots = roots && roots.length ? roots : [home];

@@ -14,6 +14,7 @@ const apps = require('../core/apps');
 const sec = require('../core/security');
 const { dirSize, dirInfo, isRealPackage } = require('../core/walk');
 const folder = require('../core/folder');
+const { indexTree, searchIndex } = require('../core/find');
 const store = require('../core/store');
 const similar = require('../core/similar');
 const update = require('../core/update');
@@ -84,6 +85,7 @@ function rememberScan(result) {
     for (const i of c.items) if (i.isDir && isRealPackage(i.path)) i.pack = true; // 앱처럼 폴더지만 하나의 파일로 다루는 것은 펼치지 않는다
   }
   peekSeen = new Set();
+  indexes.clear();
   // 확장자별 파일 목록은 앱 본체가 갖고 있다가, 화면이 달라는 만큼만 건넨다
   const typeFiles = new Map(Object.entries(result.typeFiles || {}));
   const dupGroups = [...result.groups, ...(result.moreGroups || [])];
@@ -296,7 +298,7 @@ ipcMain.handle('folder:list', async (_e, dir) => {
   }).then(() => { if (run === folderRun) send('folder:size', { run, done: true }); });
   return { ...out, run };
 });
-ipcMain.handle('folder:close', () => { folderRun++; });
+ipcMain.handle('folder:close', () => { folderRun++; finding.sheet.scope = ''; finding.sheet.run = 0; });
 // 목록의 폴더 줄을 화살표로 펼칠 때: 안에 든 것을 돌려주고, 그 자리에서 바로 고를 수 있게 등록한다
 ipcMain.handle('folder:peek', async (_e, dir) => {
   if (typeof dir !== 'string') return { ok: false, why: '폴더를 열 수 없어요.' };
@@ -317,6 +319,74 @@ ipcMain.handle('folder:peek', async (_e, dir) => {
     send('folder:kid', { dir: res.path, path: i.path, size: info.size, repo: info.repo, reason: why });
   }).then(() => send('folder:kid', { dir: res.path, done: true }));
   return out;
+});
+// ---------- 폴더 안까지 찾기 ----------
+// 정리 추천(reco)과 폴더 화면(sheet)이 따로 찾는다. 검색어가 바뀌면 앞의 결과는 더 보내지 않고, 읽어 둔 이름은 다시 쓴다.
+const indexes = new Map(); // 화면|폴더 경로 → { at, job }
+const finding = { reco: { run: 0, scope: '' }, sheet: { run: 0, scope: '' } };
+const INDEX_FRESH = 3 * 60000; // 그 사이 생긴 파일도 찾도록 가끔 다시 읽는다
+function indexOf(where, scope, dir) {
+  const id = `${where}|${dir}`;
+  const old = indexes.get(id);
+  if (old && Date.now() - old.at < INDEX_FRESH) return old.job;
+  const top = folder.crumbs(dir, folderCtx())[0].path;
+  // 홈 전체를 열어 둔 화면에서는 앱 자료가 든 라이브러리까지 뒤지지 않는다
+  const job = folder.insideRepo(dir, top).then((repo) => indexTree(dir, { repo, skip: dir === HOME ? [path.join(HOME, 'Library')] : [], isCancelled: () => finding[where].scope !== scope || !win }));
+  const entry = { at: Date.now(), job };
+  indexes.set(id, entry);
+  job.then((x) => { if (!x && indexes.get(id) === entry) indexes.delete(id); }, () => indexes.delete(id));
+  return job;
+}
+ipcMain.handle('folder:find', async (_e, o) => {
+  const me = o && finding[o.where];
+  if (!me || typeof o.query !== 'string' || !Array.isArray(o.dirs)) return false;
+  const { where, run } = o;
+  me.run = run;
+  const scan = lastScan;
+  const sheet = where === 'sheet';
+  const dirs = o.dirs.filter((p) => typeof p === 'string' && (sheet ? folderSeen.has(p) : scan.known.has(p) && scan.known.get(p).isDir));
+  const scope = sheet ? dirs.join() : 'reco';
+  clearTimeout(me.free);
+  if (!dirs.length) { // 검색을 지웠거나 화면을 닫음: 읽던 것도 멈추고, 잠시 뒤에는 읽어 둔 이름도 비워 메모리를 돌려준다
+    me.scope = '';
+    me.free = setTimeout(() => { for (const k of [...indexes.keys()]) if (k.startsWith(`${where}|`)) indexes.delete(k); }, 60000);
+    return true;
+  }
+  me.scope = scope;
+  const ws = filter.words(o.query);
+  const live = () => me.run === run && scan === lastScan && !!win;
+  let cut = false;
+  await mapLimit(dirs, 4, async (dir) => {
+    if (!live()) return;
+    const index = await indexOf(where, scope, dir).catch(() => null);
+    if (!index || !live()) return;
+    if (index.cut) cut = true;
+    const { hits, more } = searchIndex(index, ws, { home: HOME, base: sheet ? dir : null });
+    if (!hits.length) return;
+    const ctx = folderCtx();
+    const show = async (list) => {
+      const items = (await mapLimit(list, 16, async (x) => {
+        let st; try { st = await fsp.lstat(x.path); } catch { return null; } // 그 사이 없어진 것
+        const isDir = st.isDirectory();
+        const info = isDir ? await dirInfo(x.path, () => !live()) : null;
+        const reason = folder.guard(x.path, ctx) || (info && info.library ? '안에 사진 · 음악 보관함이 들어 있어서 통째로는 지우지 않아요' : null);
+        return { path: x.path, name: path.basename(x.path), isDir, size: info ? info.size : st.size, mtimeMs: st.mtimeMs,
+          ...(isDir && isRealPackage(x.path) ? { pack: true } : null), ...(x.repo || (info && info.repo) ? { repo: true } : null), ...(reason ? { reason } : null), newestMs: info ? info.newestMs : undefined };
+      })).filter(Boolean);
+      if (!live() || !items.length) return;
+      for (const i of items) {
+        peekSeen.add(i.path);
+        // 폴더 화면에서는 지우기 직전에 한 번 더 살펴본 뒤 등록한다 (folder:examine)
+        if (!sheet && !i.reason && !scan.known.has(i.path)) scan.known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, ...(i.isDir ? { isDir: true, newestMs: i.newestMs } : null) });
+      }
+      send('folder:found', { where, run, root: dir, items, more });
+    };
+    // 파일은 바로 보여주고, 용량을 재야 하는 폴더는 이어서 보여준다
+    await show(hits.filter((x) => !x.isDir));
+    await show(hits.filter((x) => x.isDir));
+  });
+  if (live()) send('folder:found', { where, run, done: true, cut });
+  return true;
 });
 ipcMain.handle('folder:examine', async (_e, paths) => {
   const res = await folder.examine(Array.isArray(paths) ? paths : [], folderCtx());
@@ -405,18 +475,21 @@ const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const koCollator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 filter.nameKinds(filetypes.TYPE_GROUPS);
 let typedCache = null; // 같은 조건으로 다시 물으면 정렬을 또 하지 않는다
+// 파일이 수십만 개여도 글자를 칠 때마다 바로 답하도록, 검색할 글은 확장자 목록마다 한 번만 만들어 둔다
+const typeHays = new WeakMap();
+const haysOf = (list) => { let t = typeHays.get(list); if (!t) { t = list.map((f) => filter.hay(f.path, HOME)); typeHays.set(list, t); } return t; };
 function typedFiles({ exts, query, sort, filter: where }) {
   const list = (Array.isArray(exts) ? exts : []).filter((e) => typeof e === 'string' && filetypes.EXT_SET.has(e)).sort();
-  const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  const ws = typeof query === 'string' ? filter.words(query) : [];
   const cond = where && typeof where === 'object' ? { size: where.size, date: where.date, place: where.place, repo: !!where.repo } : null;
-  const key = JSON.stringify([list, q, sort || null, cond]);
+  const key = JSON.stringify([list, ws, sort || null, cond]);
   const now = Date.now();
   if (typedCache && typedCache.key === key) return typedCache.files;
   let files = [];
   for (const e of list) {
-    for (const f of lastScan.typeFiles.get(e) || []) {
-      if ((!q || f.path.toLowerCase().includes(q)) && filter.passes(f, cond, HOME, now)) files.push(f);
-    }
+    const all = lastScan.typeFiles.get(e) || [];
+    const hays = ws.length ? haysOf(all) : null;
+    all.forEach((f, i) => { if ((!hays || filter.has(hays[i], ws)) && filter.passes(f, cond, HOME, now)) files.push(f); });
   }
   if (sort) {
     const dir = sort.dir > 0 ? 1 : -1;

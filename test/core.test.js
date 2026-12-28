@@ -660,3 +660,37 @@ test('폴더 펼치기: 추천에 나온 폴더 안은 고를 수 있고, 일부
     assert.strictEqual(back.result.categories.find((c) => c.id === 'caches').items[0].size, 2);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('검색: 이름 가운데 글자, 자모로 나뉜 한글, 여러 낱말, 우리말 폴더 이름', () => {
+  const F = require('../src/renderer/filter');
+  const at = (rel, q, name) => F.finds(`/Users/me/${rel}`, F.words(q), '/Users/me', name);
+  assert.ok(at('Downloads/white_mug_front.png', 'mug') && at('Downloads/White_MUG.png', 'mug') && at('Downloads/a.png', '  '));
+  assert.ok(at(`Desktop/${'머그컵 시안.psd'.normalize('NFD')}`, '머그컵') && at('Desktop/머그컵.psd', '머그'.normalize('NFD')));
+  assert.ok(at('Downloads/컵/mug.png', 'mug 컵') && !at('Downloads/컵/cup.png', 'mug 컵'), '낱말이 모두 있어야 한다');
+  assert.ok(at('Downloads/a.png', '다운로드') && at('Desktop/a.png', '데스크탑') && !at('Desktop/a.png', '다운로드'));
+  assert.ok(at('Applications/Foo.app', '사진 편집', '사진 편집기'), '따로 보여주는 이름으로도');
+  assert.ok(!at('Downloads/a.png', '/users'), '홈 폴더의 이름은 찾지 않는다');
+  assert.deepStrictEqual(F.words('머그ㅋ'), ['머그'], '아직 치는 중인 글자는 뺀다');
+});
+
+test('폴더 안까지 검색: 깊은 곳까지 찾되, 맞는 폴더는 하나로 세고 묶음과 숨김 파일은 건드리지 않는다', async () => {
+  const fs2 = require('fs'); const os2 = require('os');
+  const { indexTree, searchIndex } = require('../src/core/find');
+  const root = fs2.realpathSync(fs2.mkdtempSync(path.join(os2.tmpdir(), 'malkkeum-find-')));
+  const put = (p) => { fs2.mkdirSync(path.dirname(path.join(root, p)), { recursive: true }); fs2.writeFileSync(path.join(root, p), 'x'); };
+  const nfd = '머그컵 시안.psd'.normalize('NFD');
+  for (const p of ['a/b/white_mug_front.png', 'a/mug set/one.png', 'a/mug set/mug two.png', `c/${nfd}`, 'c/.mug-hidden', 'site/.git/HEAD', 'site/mug.png', 'Mug App.app/Contents/mug.bin', 'site/node_modules/mug/mug.js']) put(p);
+  const find = async (q, o) => searchIndex(await indexTree(root), require('../src/renderer/filter').words(q), { base: root, ...o });
+  const rel = (r) => r.hits.map((x) => path.relative(root, x.path)).sort();
+  const r = await find('mug');
+  assert.deepStrictEqual(rel(r), ['Mug App.app', 'a/b/white_mug_front.png', 'a/mug set', 'site/mug.png']);
+  assert.ok(r.hits.find((x) => x.path.endsWith('site/mug.png')).repo && !r.hits.find((x) => x.path.endsWith('mug set')).repo);
+  assert.ok(r.hits.find((x) => x.path.endsWith('mug set')).isDir);
+  assert.deepStrictEqual(rel(await find('머그컵')), [`c/${nfd}`], '디스크에 적힌 이름 그대로 돌려준다');
+  assert.deepStrictEqual(rel(await find('set two')), ['a/mug set/mug two.png']);
+  const few = await find('mug', { max: 2 });
+  assert.deepStrictEqual([few.hits.length, few.more], [2, 2]);
+  assert.strictEqual((await indexTree(root, { max: 3 })).cut, true);
+  assert.strictEqual(await indexTree(root, { isCancelled: () => true }), null);
+  fs2.rmSync(root, { recursive: true, force: true });
+});

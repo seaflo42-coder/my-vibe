@@ -46,7 +46,7 @@
     }
     for (const kid of kids.flat(Infinity)) {
       if (kid == null || kid === false) continue;
-      el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+      el.append(kid.nodeType ? kid : document.createTextNode(String(kid).normalize('NFC'))); // 자모로 나뉘어 적힌 한글 이름도 온전한 글자로 보인다
     }
     return el;
   }
@@ -224,7 +224,7 @@
   });
   function takeResult(r) {
     S.result = r;
-    SEC_CACHE.clear(); STEADY.clear(); KIDS.clear(); KID.clear(); OPEN.clear();
+    SEC_CACHE.clear(); STEADY.clear(); KIDS.clear(); KID.clear(); OPEN.clear(); clearSeek();
     resetFilters();
     T.exts.clear(); T.key = null; T.items = []; T.limit = 100;
     window.FILTER.nameKinds(r.typeGroups || []);
@@ -428,6 +428,7 @@
     const now = new Map(list.map((x) => [x.path, x.size]));
     for (const c of S.result.categories) for (const i of c.items) if (now.has(i.path)) { i.size = now.get(i.path); if (S.selected.has(i.path)) S.selected.set(i.path, i.size); }
     for (const [p, k] of KID) if (now.has(p)) k.size = now.get(p);
+    for (const s of Object.values(SEEK)) for (const d of s.by.values()) for (const k of d.items) if (now.has(k.path)) k.size = now.get(k.path);
     for (const c of S.result.categories) if (c.id !== 'trash') c.total = c.items.reduce((n, i) => n + i.size, 0);
   }
   function applyTrashed(paths, freed) {
@@ -436,6 +437,7 @@
     for (const p of [...S.selected.keys()]) if (inGone(p)) S.selected.delete(p);
     for (const [p, d] of KIDS) { if (inGone(p)) KIDS.delete(p); else if (d.items.some((k) => inGone(k.path))) { d.items = d.items.filter((k) => !inGone(k.path)); d.order = null; } }
     for (const p of [...KID.keys()]) if (inGone(p)) KID.delete(p);
+    for (const s of Object.values(SEEK)) for (const d of s.by.values()) d.items = d.items.filter((k) => !inGone(k.path));
     const r = S.result;
     r.groups = r.groups
       .map((g) => { const files = g.files.filter((f) => !inGone(f.path)); return { ...g, files, wasted: realWaste(g.size, files) }; })
@@ -534,7 +536,7 @@
       kids.push(h('h1', {}, '파일 종류'));
       if (r && S.result.types) {
         const n = Object.values(S.result.types).reduce((k, x) => k + x.count, 0);
-        kids.push(h('span', { class: 'sub num' }, query() ? `"${S.query.trim()}" 검색 중` : `${nf.format(n)}개 찾음`));
+        kids.push(h('span', { class: 'sub num' }, query() ? `검색 결과 ${nf.format(T.total)}개` : `${nf.format(n)}개 찾음`));
       }
     } else if (S.view === 'photos') {
       kids.push(h('h1', {}, '비슷한 사진'));
@@ -554,7 +556,7 @@
       if (r && query()) {
         const secs = sections(S.view);
         const n = secs.reduce((k, x) => k + (x.action ? 0 : x.items.length), 0);
-        kids.push(h('span', { class: 'sub num' }, `검색 결과 ${nf.format(n)}개`));
+        kids.push(h('span', { class: 'sub num' }, `검색 결과 ${nf.format(n)}개${S.view === 'reco' && SEEK.reco.busy ? ' · 폴더 안을 찾는 중' : ''}`));
       } else if (r && isOn(F[S.view])) {
         const secs = sections(S.view);
         kids.push(h('span', { class: 'sub num' }, dups ? `묶음 ${nf.format(r.groups.length)}개 가운데 ${nf.format(secs.length)}개` : `조건에 맞는 항목 ${nf.format(secs.reduce((k, x) => k + x.items.length, 0))}개`));
@@ -916,11 +918,16 @@
     const key = `${where}|${it.path}`;
     if (OPEN.has(key)) { OPEN.delete(key); treeOf[where].paint(); return; }
     OPEN.add(key);
+    const late = setTimeout(() => { if (OPEN.has(key)) treeOf[where].paint(); }, 160); // 금방 열리면 "여는 중"을 보여주지 않는다
+    await loadKids(it);
+    clearTimeout(late);
+    if (OPEN.has(key) && (where !== 'sheet' || FO)) treeOf[where].paint();
+  }
+  /** 폴더 바로 안에 든 것을 불러온다 */
+  async function loadKids(it) {
     const old = KIDS.get(it.path);
     if (!old) KIDS.set(it.path, { items: [], measuring: true, loading: true });
-    const late = setTimeout(() => { if (OPEN.has(key)) treeOf[where].paint(); }, 160); // 금방 열리면 "여는 중"을 보여주지 않는다
     const res = await api.folderPeek(it.path).catch(() => ({ ok: false, why: '폴더를 열 수 없어요.' }));
-    clearTimeout(late);
     if (!res.ok) KIDS.set(it.path, { items: [], why: res.why, denied: res.denied });
     else {
       for (const k of res.items) { const was = KID.get(k.path); if (was && was.isDir && k.isDir) k.size = was.size; KID.set(k.path, k); }
@@ -929,7 +936,6 @@
       for (const e of EARLY_KIDS.splice(0)) kidSized(e, true);
       for (let i = 0; i < 8 && d.measuring; i++) await new Promise((ok) => setTimeout(ok, 25));
     }
-    if (OPEN.has(key) && (where !== 'sheet' || FO)) treeOf[where].paint();
   }
   const EARLY_KIDS = [];
   let kidQueued = false;
@@ -980,6 +986,23 @@
     for (let i = p.lastIndexOf('/'); i > 0; i = p.lastIndexOf('/', i - 1)) if (t.has(p.slice(0, i))) hit = p.slice(0, i);
     return hit;
   }
+  /** 통째로 골라 둔 폴더 안의 것을, 펼치지 않은 채 (검색 결과에서) 해제할 때: 사이의 폴더를 불러온 뒤 그것만 뺀다 */
+  async function dropOne(where, it) {
+    const t = treeOf[where];
+    const above = pickedAbove(t, it.path);
+    if (!above) return;
+    for (let at = above; at !== it.path;) {
+      if (!KIDS.has(at) || KIDS.get(at).loading) await loadKids({ path: at });
+      const d = KIDS.get(at);
+      for (let i = 0; i < 200 && d.measuring; i++) await new Promise((ok) => setTimeout(ok, 50));
+      const next = d.items.find((k) => k.path === it.path || it.path.startsWith(k.path + '/'));
+      if (!next) break;
+      at = next.path;
+    }
+    if (where === 'sheet' && !FO) return;
+    pickKid(where, KID.get(it.path) || it, false);
+    t.paint();
+  }
   /** 펼친 줄 하나를 고르거나 해제한다. 폴더째 골라 둔 상태에서 하나를 끄면, 그것만 빼고 나머지를 고른 상태가 된다 */
   function pickKid(where, it, on, quiet) {
     const t = treeOf[where];
@@ -1009,7 +1032,7 @@
   /** 접어 둔 폴더 안에서 따로 고른 것이 있으면 잊지 않게 알려 준다 */
   function insideBadge(where, it) {
     const t = treeOf[where];
-    if (!canUnfold(it) || t.has(it.path) || !KIDS.has(it.path)) return null;
+    if (!canUnfold(it) || t.has(it.path) || !(KIDS.has(it.path) || SOUGHT.has(it.path))) return null;
     const set = where === 'reco' ? S.selected : FO.picked;
     let n = 0; for (const p of set.keys()) if (p.startsWith(it.path + '/')) n++;
     return n ? h('span', { class: 'keep repo' }, `안에서 ${nf.format(n)}개 선택`) : null;
@@ -1064,13 +1087,14 @@
     }
     closeMenu();
     if (!FO) {
+      $('toastRoot').replaceChildren(); // 앞에서 지웠다는 알림이 폴더 화면의 버튼을 가리지 않게
       const root = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === root) closeFolder(); } });
       $('modalRoot').append(root);
-      FO = { root, sort: { key: 'size', dir: -1 } };
+      FO = { root, sort: { key: 'size', dir: -1 }, q: '' };
       document.addEventListener('keydown', folderKeys);
     }
     for (const k of [...OPEN]) if (k.startsWith('sheet|')) OPEN.delete(k);
-    if (FO.path !== res.path) FO.note = null; // 다른 폴더로 옮겨 가면 앞의 알림은 지운다
+    if (FO.path !== res.path) { FO.note = null; FO.q = ''; if (FO.input) { FO.input.value = ''; FO.box.classList.remove('has-text'); } } // 다른 폴더로 옮겨 가면 앞의 알림과 검색어는 지운다
     const f = Object.assign(FO, res, { focus, picked: new Set(), measuring: res.items.some((i) => i.isDir) || res.hidden > 0, rest: 0, shown: FO.path === res.path && FO.shown ? FO.shown : 150, files: res.items.filter((i) => !i.isDir).length, order: null });
     for (const e of EARLY.splice(0)) sized(e);
     // 용량은 대개 금방 재므로 잠깐 기다렸다가 한 번에 보여준다. 큰 폴더는 먼저 열고 이어서 채운다
@@ -1085,6 +1109,7 @@
     if (!FO) return;
     closeMenu();
     FO.root.remove(); FO = null;
+    seek('sheet', '', []);
     document.removeEventListener('keydown', folderKeys);
     api.folderClose();
   }
@@ -1098,7 +1123,7 @@
       FO.files += e.count;
     }
     if (!FO.root.firstChild) return;
-    if (!e.done) { putSize(e.path, e.size); const sub = FO.root.querySelector('.sheet-top .sub'); if (sub) sub.textContent = folderSub(); return; }
+    if (!e.done) { putSize(e.path, e.size); const sub = FO.root.querySelector('.sheet-top .sub'); if (sub && !window.FILTER.words(FO.q).length) sub.textContent = folderSub(); return; }
     calm(() => { if (FO && FO.root.firstChild) paintFolder(); });
   }
   if (api.onFolderSize) api.onFolderSize(sized);
@@ -1118,6 +1143,29 @@
     clearTimeout(f.noteTimer);
     f.noteTimer = setTimeout(() => { f.note = null; if (FO === f) calm(() => { if (FO === f && !f.note) paintFolder(); }); }, 5000);
   }
+  /** 폴더 화면의 검색 칸. 글자를 치는 동안 다시 그려지지 않도록 한 번만 만든다 */
+  function folderSearch() {
+    const f = FO;
+    if (f.box) return f.box;
+    const set = (v) => { if (FO !== f || f.q === v) return; f.q = v; f.shown = 150; f.note = null; f.box.classList.toggle('has-text', !!v); paintFolder(); f.root.querySelector('.sheet-list').scrollTop = 0; };
+    f.input = h('input', { type: 'text', id: 'folderSearch', placeholder: '이 폴더 안에서 검색', 'aria-label': '이 폴더 안에서 검색', spellcheck: 'false', autocomplete: 'off',
+      onkeydown: (e) => { if (e.key === 'Escape' && f.input.value) { e.stopPropagation(); f.input.value = ''; set(''); } } });
+    onTyped(f.input, set);
+    f.box = h('div', { class: 'search open' }, h('span', { class: 'ibtn', 'aria-hidden': 'true' }, icon('search')), f.input,
+      h('button', { class: 'ibtn clear', title: '검색 지우기', 'aria-label': '검색 지우기', onclick: () => { f.input.value = ''; set(''); f.input.focus(); } }, icon('x')));
+    return f.box;
+  }
+  /** 지금 폴더 화면에 보여줄 항목: 평소에는 바로 아래 것들, 검색 중이면 안쪽까지 찾은 것들 */
+  function folderList() {
+    const f = FO;
+    const ws = window.FILTER.words(f.q);
+    seek('sheet', ws.join(' '), ws.length ? [f.path] : []);
+    if (!ws.length) return { ws, list: folderItems() };
+    const top = f.items.filter((i) => { const n = window.FILTER.norm(i.name); return ws.every((w) => n.includes(w)); });
+    const has = new Set(top.map((i) => i.path));
+    const d = SEEK.sheet.by.get(f.path);
+    return { ws, more: d ? d.more : 0, list: orderItems([...top, ...(d ? d.items.filter((k) => !has.has(k.path)) : [])], f.sort) };
+  }
   function paintFolder() {
     const f = FO;
     const old = f.root.querySelector('.sheet-list'); const top = old ? old.scrollTop : 0;
@@ -1128,21 +1176,28 @@
     const top0 = new Map(f.items.map((i) => [i.path, i]));
     let pickedSize = 0; for (const p of f.picked) { const i = top0.get(p) || KID.get(p); if (i) pickedSize += i.size || 0; }
     const sortNow = SORTS.find((x) => x[0] === f.sort.key && x[1] === f.sort.dir);
-    const free = f.items.filter((i) => !i.reason);
-    const flip = (it, v) => { if (it.reason) return; if (v) treeOf.sheet.add(it); else f.picked.delete(it.path); };
-    const folds = f.items.some(canUnfold);
+    const { ws, list: all, more: extra } = folderList();
+    const finding = ws.length > 0;
+    const free = all.filter((i) => !i.reason);
+    const covered = (p) => f.picked.has(p) || (finding && !!pickedAbove(treeOf.sheet, p));
+    const flip = (it, v) => {
+      if (it.reason) return;
+      if (!v && !f.picked.has(it.path) && covered(it.path)) { dropOne('sheet', it); return; }
+      if (v) { if (!covered(it.path)) treeOf.sheet.add(it); } else f.picked.delete(it.path);
+    };
+    const folds = all.some(canUnfold);
     // 항목이 수천 개면 나눠서 보여준다. 방금 보던 항목이 뒤쪽에 있으면 맨 위로 올려 바로 보이게 한다
-    const all = folderItems();
-    const seen = all.findIndex((i) => i.path === f.focus);
+    const seen = finding ? -1 : all.findIndex((i) => i.path === f.focus);
     const shown = seen >= f.shown ? [all[seen], ...all.slice(0, f.shown)] : all.slice(0, f.shown);
     const rows = shown.flatMap((it) => {
-      const on = f.picked.has(it.path);
+      const on = covered(it.path);
+      const deep = it.path.slice(f.path.length + 1, -it.name.length - 1); // 검색으로 찾은 것이 이 폴더의 어디에 있는지
       const enter = it.isDir && !it.pack;
       const key = rangeKey(it.path, { path: it.path }, (v) => flip(it, v));
       return [h('label', { class: 'row' + (on ? ' picked' : '') + (it.path === f.focus ? ' here' : ''), ondblclick: (e) => { e.preventDefault(); if (enter) openFolder(it.path); else preview(it.path); } },
         h('input', { type: 'checkbox', checked: on, disabled: !!it.reason, 'aria-label': `${it.name} 선택`, 'data-key': key, onclick: (e) => e.stopPropagation(), onkeydown: (e) => foldKey(e, 'sheet', it), onchange: (e) => { const v = e.target.checked; rangePick(key, v); flip(it, v); paintFolder(); } }),
         folds && twist('sheet', it, 0), thumb(it.path, enter),
-        h('div', { class: 'file' }, h('div', { class: 'name', title: it.path }, it.name), it.reason && h('div', { class: 'dir', title: it.reason }, it.reason)),
+        h('div', { class: 'file' }, h('div', { class: 'name', title: it.path }, it.name), it.reason ? h('div', { class: 'dir', title: it.reason }, it.reason) : finding && h('div', { class: 'dir' }, deep ? deep.split('/').join(' › ') : '이 폴더 바로 안')),
         it.path === f.focus && !on ? h('span', { class: 'keep repo' }, '방금 보던 항목') : null,
         insideBadge('sheet', it),
         it.repoDir && !f.repo ? h('span', { class: 'keep repo', title: REPO_WHY }, '프로젝트 폴더') : null,
@@ -1151,29 +1206,41 @@
         h('span', { class: 'kind' }, kindOf(it.path, enter)), h('span', { class: 'date num' }, fmtDate(it.mtimeMs)),
         h('span', { class: 'size num', 'data-p': it.path }, it.size == null ? '재는 중' : fmt(it.size))), ...kidRows('sheet', it, 1)];
     });
-    f.root.replaceChildren(h('div', { class: 'sheet' + (old ? '' : ' fresh'), role: 'dialog', 'aria-modal': 'true', 'aria-label': `${word(here)} 폴더`, tabindex: '-1' },
+    const sheet = h('div', { class: 'sheet' + (old ? '' : ' fresh'), role: 'dialog', 'aria-modal': 'true', 'aria-label': `${word(here)} 폴더`, tabindex: '-1' },
       h('div', { class: 'sheet-top' },
         h('span', { class: 'tile ghost' }, icon('open')),
         h('div', { class: 'text' }, h('h2', { title: f.path }, word(here)),
-          h('div', { class: 'sub num' }, folderSub())),
-        iconBtn('x', '닫기', closeFolder)),
+          h('div', { class: 'sub num' }, finding ? `검색 결과 ${nf.format(all.length)}개${SEEK.sheet.busy ? ' · 안쪽 폴더까지 찾는 중' : ''}` : folderSub())),
+        old ? null : folderSearch(), iconBtn('x', '닫기', closeFolder)),
       h('div', { class: 'cmdrow' },
         h('nav', { class: 'crumbs', 'aria-label': '폴더 위치' }, f.crumbs.map((c, i) => [i > 0 && icon('chev'), h('button', { disabled: i === f.crumbs.length - 1, title: c.path, onclick: () => openFolder(c.path, f.path) }, word(c))])),
         h('span', { class: 'grow' }), h('span', { class: 'flbl' }, '정렬'),
         menuBtn('fsort', '보여주는 순서 바꾸기', sortNow[2], false, () => SORTS.map((x) => ({ label: x[2], on: x === sortNow, run: () => { f.sort = { key: x[0], dir: x[1] }; f.order = null; paintFolder(); } })))),
       h('div', { class: 'cmdrow pick' },
-        pickBtn('fo-all', '모두 선택', { off: S.busy || !free.length || free.every((i) => f.picked.has(i.path)), run: () => { f.picked.clear(); for (const i of free) f.picked.add(i.path); paintFolder(); } }),
+        pickBtn('fo-all', '모두 선택', { off: S.busy || !free.length || free.every((i) => covered(i.path)), run: () => { if (!finding) f.picked.clear(); for (const i of free) if (!covered(i.path)) treeOf.sheet.add(i); paintFolder(); } }),
         pickBtn('fo-clear', '선택 해제', { off: S.busy || !n, run: () => { f.picked.clear(); paintFolder(); } }),
         h('span', { class: 'grow' }),
         h('div', { class: 'info num' + (n ? '' : ' none'), 'aria-live': 'polite' }, h('b', {}, n ? `${nf.format(n)}개 선택` : '고른 항목 없음'), n > 0 && h('span', {}, fmt(pickedSize))),
         h('button', { class: 'btn small' + (n ? ' primary' : ''), id: 'folderPickBtn', 'data-cmd': 'fo-trash', disabled: !n || S.busy, onclick: () => trashInFolder() }, icon('trash'), S.busy ? '옮기는 중…' : '휴지통으로 이동')),
-      h('div', { class: 'sheet-list' }, rows, !rows.length && h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, '이 폴더는 비어 있어요'))),
+      h('div', { class: 'sheet-list' }, rows, !rows.length && h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, !finding ? '이 폴더는 비어 있어요' : SEEK.sheet.busy ? '안쪽 폴더까지 찾고 있어요' : `"${f.q.trim()}"에 맞는 이름이 이 폴더 안에 없어요`))),
+        extra > 0 && all.length <= f.shown && h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(extra)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`),
+        finding && SEEK.sheet.cut && h('p', { class: 'foot inpane' }, '파일이 아주 많아 일부만 살펴봤어요. 더 안쪽 폴더를 열어서 찾아 주세요.'),
         all.length > f.shown && h('div', { class: 'cat-more' }, h('span', { class: 'num' }, `${nf.format(all.length)}개 가운데 ${nf.format(f.shown)}개`), h('button', { class: 'btn small', id: 'folderMore', onclick: () => { f.shown += 300; paintFolder(); } }, `${nf.format(Math.min(300, all.length - f.shown))}개 더 보기`)),
-        f.more > 0 && all.length <= f.shown && h('p', { class: 'foot inpane' }, `항목이 많아 ${nf.format(f.items.length)}개만 보여드려요. 나머지는 Finder에서 확인해 주세요.`)),
+        !finding && f.more > 0 && all.length <= f.shown && h('p', { class: 'foot inpane' }, `항목이 많아 ${nf.format(f.items.length)}개만 보여드려요. 나머지는 Finder에서 확인해 주세요.`)),
       h('div', { class: 'sheet-foot' },
         h('button', { class: 'btn', onclick: () => api.reveal(f.path) }, icon('leave'), 'Finder에서 보기'),
         h('div', { class: 'why' + (f.note ? ' said' : f.repo && !f.reason ? ' warnt' : ''), role: 'status' }, f.note || f.reason || (f.repo ? '작업 중인 프로젝트 폴더예요. 지우면 프로젝트가 망가질 수 있어요.' : '')),
-        h('button', { class: 'btn', id: 'folderAllBtn', 'data-cmd': 'fo-whole', disabled: !!f.reason || S.busy, title: f.reason || '이 폴더와 안에 든 것을 모두 휴지통으로 옮겨요', onclick: () => trashInFolder(true) }, icon('trash'), '폴더 전체를 휴지통으로'))));
+        h('button', { class: 'btn', id: 'folderAllBtn', 'data-cmd': 'fo-whole', disabled: !!f.reason || S.busy, title: f.reason || '이 폴더와 안에 든 것을 모두 휴지통으로 옮겨요', onclick: () => trashInFolder(true) }, icon('trash'), '폴더 전체를 휴지통으로')));
+    // 검색 칸이 든 맨 윗줄은 그대로 두고 (치던 글자와 커서가 지워지지 않게) 나머지만 바꾼다
+    const was = f.root.querySelector('.sheet');
+    if (!was) f.root.replaceChildren(sheet);
+    else {
+      was.setAttribute('aria-label', sheet.getAttribute('aria-label'));
+      was.querySelector('.sheet-top .text').replaceWith(sheet.querySelector('.sheet-top .text'));
+      const next = [...sheet.children];
+      [...was.children].forEach((el, i) => { if (i) el.replaceWith(next[i]); });
+      was.classList.remove('fresh');
+    }
     f.root.querySelector('.sheet-list').scrollTop = top;
     if (held) { const b = f.root.querySelector(`[data-cmd="${held}"]`); if (b && !b.disabled) b.focus({ preventScroll: true }); }
   }
@@ -1217,8 +1284,10 @@
 
   // ---------- 살펴보기 공통: 묶음(중복 묶음 · 추천 종류)과 그 안의 항목 ----------
   // 세 가지 보기(목록 · 계층 · 갤러리)가 모두 같은 자료와 같은 선택 규칙을 쓴다.
-  const query = () => S.query.trim().toLowerCase();
-  const matches = (p) => { const s = query(); return !s || tilde(p).toLowerCase().includes(s); };
+  let WORDS = { from: '', list: [] };
+  const words = () => { if (WORDS.from !== S.query) WORDS = { from: S.query, list: window.FILTER.words(S.query) }; return WORDS.list; };
+  const query = () => words().join(' ');
+  const matches = (p, name) => window.FILTER.finds(p, words(), S.disk.home, name);
   // ---------- 필터 ----------
   // 크기 · 날짜 · 위치 · 종류 · 안전도 · 프로젝트 폴더. 탭마다 따로 기억하고, 새로 검사하면 처음으로 돌아간다.
   // 규칙은 검색과 같다: 묶음(중복 · 비슷한 사진)은 조건에 맞는 파일이 하나라도 있으면 통째로 보여주고,
@@ -1237,7 +1306,7 @@
   /** 이 파일이 지금 탭의 검색어와 필터에 맞는지 */
   function hit(view, f, without) {
     const v = without ? { ...F[view], [without]: EMPTY[without] } : F[view];
-    return matches(f.path) && passes(f, v, S.disk.home) && (v.kind === 'all' || kindGroup(f.path, f.isDir) === v.kind);
+    return matches(f.path, f.name) && passes(f, v, S.disk.home) && (v.kind === 'all' || kindGroup(f.path, f.isDir) === v.kind);
   }
   /** 묶음을 보여줄지: 조건에 맞는 파일이 하나라도 있으면. 프로젝트 폴더를 숨길 때는 지울 만한 것이 그 밖에도 있어야 한다 */
   const onlyRepo = (g) => g.files.some((f) => f.repo) && g.files.every((f) => f.repo || f.path === g.keep);
@@ -1255,11 +1324,61 @@
     STEADY.set(view, { key, at: new Map(list.map((x, i) => [idOf(x), i])) });
     return list;
   }
+  // ---------- 폴더 안까지 찾기 ----------
+  // 정리 추천의 폴더와 폴더 화면에서는 안쪽에 든 파일도 이름으로 찾는다. 찾는 일은 앱 본체(core/find.js)가 하고, 찾는 대로 나눠서 받는다.
+  const blankSeek = () => ({ key: '', run: 0, by: new Map(), busy: false, cut: false, ver: 0, timer: null });
+  const SEEK = { reco: blankSeek(), sheet: blankSeek() };
+  const SOUGHT = new Set(); // 안에서 무언가 찾은 적이 있는 폴더 (안에서 고른 개수를 적어 주려고)
+  let seekNo = 0;
+  function clearSeek() { for (const s of Object.values(SEEK)) { clearTimeout(s.timer); Object.assign(s, blankSeek(), { ver: s.ver + 1 }); } SOUGHT.clear(); }
+  function seek(where, q, dirs) {
+    const s = SEEK[where];
+    const key = q ? `${q}\0${where === 'sheet' ? dirs.join() : ''}` : '';
+    if (s.key === key) return;
+    clearTimeout(s.timer);
+    Object.assign(s, { key, run: ++seekNo, by: new Map(), busy: !!q && dirs.length > 0, cut: false, ver: s.ver + 1 });
+    const run = s.run;
+    const send = () => api.folderFind({ where, run, query: q, dirs: s.busy ? dirs : [] }).catch(() => {}).then(() => { if (s.run === run && s.busy) { s.busy = false; seekPaint(where); } });
+    if (s.busy) s.timer = setTimeout(send, 180); else send(); // 글자를 치는 동안에는 기다렸다가 한 번만 찾는다
+  }
+  function found(e) {
+    const s = SEEK[e.where];
+    if (!s || s.run !== e.run) return;
+    if (e.done) { s.busy = false; s.cut = e.cut; seekPaint(e.where); return; }
+    const at = s.by.get(e.root) || { items: [], more: 0 };
+    at.items.push(...e.items); at.more = Math.max(at.more, e.more);
+    s.by.set(e.root, at); SOUGHT.add(e.root);
+    for (const k of e.items) if (!KID.has(k.path)) KID.set(k.path, k);
+    if (!s.paint) s.paint = setTimeout(() => { s.paint = null; if (s.busy) seekPaint(e.where); }, 250);
+  }
+  function seekPaint(where) {
+    calm(() => {
+      SEEK[where].ver++;
+      if (where === 'sheet') { if (FO && FO.root.firstChild) paintFolder(); } else if (S.view === 'reco' && !S.scanning) renderMain();
+    });
+  }
+  if (api.onFolderFound) api.onFolderFound(found);
+  /** 정리 추천에서: 이름이 맞지 않는 폴더들의 안쪽을 찾는다. 사람이 넣어 둔 것이 많은 다운로드부터 본다 */
+  function seekReco() {
+    const q = query();
+    if (!q) { seek('reco', '', []); return; }
+    if (SEEK.reco.key === `${q}\0`) return;
+    const order = (c) => (c.id === 'oldDownloads' ? 0 : c.safety === 'review' ? 1 : 2);
+    const cats = [...S.result.categories].filter((c) => c.id !== 'iosBackups' && c.id !== 'trash').sort((a, b) => order(a) - order(b)); // 기기 백업 안의 이름은 뜻 없는 기호뿐이다
+    seek('reco', q, cats.flatMap((c) => c.items).filter((i) => canUnfold(i) && !matches(i.path, i.name)).map((i) => i.path));
+  }
+  /** 이 폴더 안에서 찾은 것들 */
+  function innerOf(i) {
+    if (!i.isDir || !words().length || matches(i.path, i.name)) return [];
+    const d = SEEK.reco.by.get(i.path);
+    return d ? d.items.filter((k) => !k.reason && hit('reco', k)).map((k) => ({ ...k, inside: i.path, ...(i.repo ? { repo: true } : null) })) : [];
+  }
+  const innerMore = (c) => (words().length ? c.items.reduce((n, i) => n + ((SEEK.reco.by.get(i.path) || {}).more || 0), 0) : 0);
   const SEC_CACHE = new Map(); // 같은 조건으로 다시 그릴 때 수만 개를 또 정렬하지 않는다
   function sections(kind) {
     const key = JSON.stringify([kind, sortOf(kind), query(), F[kind]]);
     let out = SEC_CACHE.get(key);
-    if (!out) { if (SEC_CACHE.size > 6) SEC_CACHE.clear(); out = steady(kind, key, makeSections(kind), (x) => x.id, (x) => (kind === 'reco' && x.safety !== 'safe' ? 1 : 0)); SEC_CACHE.set(key, out); }
+    if (!out || out.ver !== SEEK.reco.ver) { if (SEC_CACHE.size > 6) SEC_CACHE.clear(); out = steady(kind, key, makeSections(kind), (x) => x.id, (x) => (kind === 'reco' && x.safety !== 'safe' ? 1 : 0)); out.ver = SEEK.reco.ver; SEC_CACHE.set(key, out); }
     return out;
   }
   function makeSections(kind) {
@@ -1289,11 +1408,12 @@
     return r.categories
       .filter((c) => F.reco.safety === 'all' || c.safety === F.reco.safety)
       .map((c) => {
-        const items = c.items.filter((i) => hit(kind, i))
+        // 검색할 때는 폴더 안에서 찾은 것도 한 줄씩 나온다. 이름이 맞는 폴더는 폴더 하나로만 보여준다
+        const items = c.items.flatMap((i) => (hit(kind, i) ? [i] : innerOf(i)))
           .map((i) => { const s = split(i.path); return { ...i, label: i.name || s.name, sub: s.dir, name: i.name || s.name, dir: s.dir, kind: kindOf(i.path, i.isDir) }; })
           .sort(byItem);
         return {
-          id: c.id, kind, cat: c, title: c.title, tileId: c.id, safety: c.safety, desc: c.desc, unknown: c.unknownSize, action: c.action, folds, // 폴더가 없는 종류에도 화살표 칸을 비워 둬 이름이 모두 같은 자리에서 시작한다
+          id: c.id, kind, cat: c, title: c.title, tileId: c.id, safety: c.safety, desc: c.desc, unknown: c.unknownSize, action: c.action, more: innerMore(c), folds, // 폴더가 없는 종류에도 화살표 칸을 비워 둬 이름이 모두 같은 자리에서 시작한다
           total: tight ? items.reduce((n, i) => n + i.size, 0) : c.total, items,
         };
       })
@@ -1316,6 +1436,9 @@
         return false;
       }
     }
+    // 폴더째 골라 둔 것 가운데 하나만 끄기: 그것만 빼고 나머지를 고른 상태로 바꾼다
+    if (!on && it.inside && !S.selected.has(it.path) && pickedAbove(treeOf.reco, it.path)) { dropOne('reco', it); return quiet !== true; }
+    if (on && it.inside && pickedAbove(treeOf.reco, it.path)) return true; // 이미 폴더째 골라 둠
     pickFile(it, on);
     return true;
   }
@@ -1470,7 +1593,7 @@
       if (field === 'date') rows = DATES.map((x) => [x[0]]);
       else if (field === 'size') rows = SIZES.map((x) => [x[0]]);
       else if (field === 'safety') rows = Object.keys(SAFETY).map((x) => [x]);
-      else if (field === 'place') rows = view === 'types' ? await api.typesPlaces({ exts: [...T.exts], query: query(), filter: F.types }).catch(() => []) : countPlaces(filesOf(view).filter((f) => hit(view, f, 'place')), S.disk.home);
+      else if (field === 'place') rows = view === 'types' ? await api.typesPlaces({ exts: typeExts(), query: query(), filter: F.types }).catch(() => []) : countPlaces(filesOf(view).filter((f) => hit(view, f, 'place')), S.disk.home);
       else {
         const n = new Map();
         for (const f of filesOf(view)) if (hit(view, f, 'kind')) { const k = kindGroup(f.path, f.isDir); n.set(k, (n.get(k) || 0) + 1); }
@@ -1530,7 +1653,7 @@
   /** 목록에 나온 파일을 모두 고른다. 프로젝트 폴더 안의 파일은 건너뛰고 알린다 */
   function pickAll(files) {
     let skipped = 0;
-    for (const f of files) { if (f.repo) skipped++; else { dropInside(S.selected, f); S.selected.set(f.path, f.size); } }
+    for (const f of files) { if (f.repo) skipped++; else if (!(f.inside && pickedAbove(treeOf.reco, f.path))) { dropInside(S.selected, f); S.selected.set(f.path, f.size); } }
     render(); skippedRepo(skipped);
   }
   function renderCmd() {
@@ -1544,30 +1667,30 @@
       rows = [h('div', { class: 'cmdrow' }, sortMenu(list, (x) => x[0] === cur.key && x[1] === cur.dir, (x) => putSort(x[0], x[1])),
         filterRow(v, v === 'dups' ? ['date', 'size', 'place', 'kind'] : ['date', 'size', 'place', 'kind', 'safety'])),
       v === 'dups' ? pickRow([
-        pickBtn('p-rec', '추천만 남기기', { title: '묶음마다 원본으로 보이는 것 하나만 남기고 골라요', run: () => { const n = selectDuplicates('keep', narrowed(v)); render(); nothing(n); } }),
-        pickBtn('p-new', '최근 것만 남기기', { title: '묶음마다 가장 최근에 수정한 것 하나만 남기고 골라요', run: () => { const n = selectDuplicates('newest', narrowed(v)); render(); nothing(n); } })])
+        pickBtn('p-rec', '추천만 남기기', { off: !sections(v).length, title: '묶음마다 원본으로 보이는 것 하나만 남기고 골라요', run: () => { const n = selectDuplicates('keep', narrowed(v)); render(); nothing(n); } }),
+        pickBtn('p-new', '최근 것만 남기기', { off: !sections(v).length, title: '묶음마다 가장 최근에 수정한 것 하나만 남기고 골라요', run: () => { const n = selectDuplicates('newest', narrowed(v)); render(); nothing(n); } })])
         : pickRow([
-          pickBtn('p-rec', '안전한 것만 선택', { title: '"지워도 안전" 표시가 붙은 항목만 골라요', run: () => {
+          pickBtn('p-rec', '안전한 것만 선택', { off: !sections(v).some((c) => c.safety === 'safe' && c.items.length), title: '"지워도 안전" 표시가 붙은 항목만 골라요', run: () => {
             const keeps = new Set(S.result.groups.map((g) => g.keep)); let n = 0;
-            for (const c of sections(v)) if (c.safety === 'safe') for (const i of c.items) if (!keeps.has(i.path) && !i.repo) { S.selected.set(i.path, i.size); n++; }
+            for (const c of sections(v)) if (c.safety === 'safe') for (const i of c.items) if (!keeps.has(i.path) && !i.repo) { if (!(i.inside && pickedAbove(treeOf.reco, i.path))) { dropInside(S.selected, i); S.selected.set(i.path, i.size); } n++; }
             render(); nothing(n);
           } }),
-          pickBtn('p-all', '모두 선택', { title: '지금 목록에 나온 항목을 모두 골라요. "확인 후 삭제" 항목도 들어가요', run: () => pickAll(sections(v).flatMap((c) => c.items)) })])];
+          pickBtn('p-all', '모두 선택', { off: !sections(v).some((c) => c.items.length), title: '지금 목록에 나온 항목을 모두 골라요. "확인 후 삭제" 항목도 들어가요', run: () => pickAll(sections(v).flatMap((c) => c.items)) })])];
     } else if (ready && v === 'photos' && P.state === 'done' && P.groups.length) {
       const level = h('div', { class: 'seg', role: 'group', 'aria-label': '얼마나 비슷한 것까지' }, [['same', '거의 똑같은 것만'], ['near', '비슷한 것까지']].map(([x, l]) =>
         h('button', { 'aria-pressed': String(P.level === x), 'data-level': x, 'data-cmd': `lv-${x}`, onclick: () => setPhotoLevel(x) }, l)));
       rows = [h('div', { class: 'cmdrow' }, sortMenu(PHOTO_SORTS, (x) => x[0] === P.sort, (x) => setPhotoSort(x[0])), filterRow(v, ['date', 'size', 'place']), h('span', { class: 'grow' }), level),
         pickRow([
-          pickBtn('p-rec', '추천만 남기기', { title: '묶음마다 화소가 많고 용량이 큰 사진 하나만 남기고 골라요', run: () => {
+          pickBtn('p-rec', '추천만 남기기', { off: !photoList().length, title: '묶음마다 화소가 많고 용량이 큰 사진 하나만 남기고 골라요', run: () => {
             let n = 0;
             for (const g of photoList()) { S.selected.delete(g.keep); for (const f of g.files) if (f.path !== g.keep && !f.repo && hit(v, f)) { S.selected.set(f.path, f.size); n++; } }
             render(); nothing(n);
           } }),
-          pickBtn('p-all', '모두 선택', { title: '추천 사진까지 모두 골라요. 지우기 전에 한 번 더 알려 드려요', run: () => pickAll(photoList().flatMap((g) => g.files.filter((f) => hit(v, f)))) })])];
+          pickBtn('p-all', '모두 선택', { off: !photoList().length, title: '추천 사진까지 모두 골라요. 지우기 전에 한 번 더 알려 드려요', run: () => pickAll(photoList().flatMap((g) => g.files.filter((f) => hit(v, f)))) })])];
     } else if (ready && v === 'types' && T.panes) {
       const cur = sortOf(v);
       rows = [h('div', { class: 'cmdrow' }, sortMenu(SORTS, (x) => x[0] === cur.key && x[1] === cur.dir, (x) => putSort(x[0], x[1])), filterRow(v, ['date', 'size', 'place'])),
-        pickRow([pickBtn('p-all', '모두 선택', { off: !T.exts.size || !T.total, title: '고른 확장자의 파일을 화면에 다 보이지 않아도 모두 골라요', run: () => selectAllTyped() })])];
+        pickRow([pickBtn('p-all', '모두 선택', { off: !typeExts().length || !T.total, title: '고른 확장자의 파일을 화면에 다 보이지 않아도 모두 골라요', run: () => selectAllTyped() })])];
     } else if (v === 'apps' && A.apps) {
       const unused = A.apps.filter((a) => a.unused).length;
       rows = [h('div', { class: 'cmdrow' }, sortMenu(APP_SORTS, (x) => x[0] === A.sort, (x) => { A.sort = x[0]; try { localStorage.setItem('appSort', A.sort); } catch { /* 저장 못 해도 괜찮음 */ } renderMain(); }),
@@ -1590,14 +1713,18 @@
       h('button', { class: 'btn small g-trash' + (n ? ' ready' : ''), 'data-n': n, disabled: !n || S.busy, title: '이 묶음에서 고른 것만 휴지통으로 옮겨요', onclick: () => trashSelected(files.map((f) => f.path)) },
         icon('trash'), n ? `${nf.format(n)}${unit} 휴지통으로` : '휴지통으로'));
   }
+  const seekingState = () => h('div', { class: 'empty', id: 'seeking' }, h('div', { class: 'orb' }, icon('search')), h('h2', {}, '폴더 안까지 찾고 있어요'), h('p', {}, '목록에 나온 폴더를 하나씩 열어 안에 든 파일 이름을 살펴보고 있어요.'));
+  /** 검색어를 그대로 두고 파일 종류 탭으로 가서, 확장자를 고르지 않은 채 모두 찾는다 */
+  function searchAllTypes() { T.exts.clear(); T.limit = 100; go('types'); }
   /** 조건에 맞는 것이 없을 때: 왜 비었는지와 되돌리는 버튼 */
   function noMatch(view) {
     const byFilter = isOn(F[view]);
     return h('div', { class: 'empty' }, h('div', { class: 'orb' }, icon('search')), h('h2', {}, byFilter ? '조건에 맞는 항목이 없어요' : '찾는 항목이 없어요'),
-      h('p', {}, query() ? `"${S.query.trim()}"에 맞는 이름이나 폴더가 없어요.${byFilter ? ' 필터 때문일 수도 있어요.' : ''}` : '필터를 바꾸거나 지우면 다시 나와요.'),
-      h('div', { class: 'actions-row' }, query() && h('button', { class: 'btn', onclick: () => setQuery('') }, '검색 지우기'), byFilter && h('button', { class: 'btn', onclick: () => setFilter(view, { ...EMPTY }) }, '필터 지우기')));
+      h('p', {}, query() ? `${{ dups: '중복 파일', reco: '정리 추천에 나온 항목과 그 폴더 안', photos: '비슷한 사진' }[view]}에는 "${S.query.trim()}"에 맞는 이름이 없어요.${byFilter ? ' 필터 때문일 수도 있어요.' : ''} 파일 종류 탭에서는 여기에 없는 파일도 찾아요.` : '필터를 바꾸거나 지우면 다시 나와요.'),
+      h('div', { class: 'actions-row' }, query() && h('button', { class: 'btn', id: 'searchTypes', onclick: searchAllTypes }, icon('types'), '파일 종류에서 찾기'), query() && h('button', { class: 'btn', onclick: () => setQuery('') }, '검색 지우기'), byFilter && h('button', { class: 'btn', onclick: () => setFilter(view, { ...EMPTY }) }, '필터 지우기')));
   }
 
+  const moreHits = (sec) => h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(sec.more)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`);
   // ---------- 보기 1: 목록 ----------
   function viewList(secs, kind) {
     const gone = goneFn();
@@ -1625,12 +1752,12 @@
       }
       return out;
     }
-    out.push(h('p', { class: 'lead' }, '지워도 안전한 것을 먼저 보여드려요. 줄을 두 번 누르면 내용을 미리 볼 수 있고, 폴더는 앞의 화살표를 누르면 안에 든 파일이 나와요.'));
+    out.push(h('p', { class: 'lead' }, words().length ? '여기에 나온 폴더 안에 든 파일까지 이름으로 찾아요.' : '지워도 안전한 것을 먼저 보여드려요. 줄을 두 번 누르면 내용을 미리 볼 수 있고, 폴더는 앞의 화살표를 누르면 안에 든 파일이 나와요.'));
     for (const sec of secs) {
       const open = S.openCats.has(sec.id) || narrowed(kind);
       const picked = sec.items.filter((i) => gone(i.path));
       const card = h('section', { class: 'box cat' + (open ? ' open' : ''), 'data-sec': sec.id },
-        h('button', { class: 'cell tiled cat-head', 'aria-expanded': String(open), onclick: () => { S.openCats.has(sec.id) ? S.openCats.delete(sec.id) : S.openCats.add(sec.id); renderMain(); } },
+        h('button', { class: 'cell tiled cat-head', 'aria-expanded': String(open), onclick: () => { if (S.openCats.has(sec.id)) S.openCats.delete(sec.id); else { S.openCats.add(sec.id); S.justOpened = sec.id; } renderMain(); S.justOpened = null; } },
           tile(sec.tileId),
           h('div', { class: 'text' },
             h('div', { class: 't' }, sec.title, h('span', { class: 'tag ' + sec.safety }, sec.safety === 'safe' ? '지워도 안전' : '확인 후 삭제')),
@@ -1638,7 +1765,7 @@
           h('span', { class: 'v num' }, sec.unknown ? '확인 불가' : picked.length ? `${fmt(picked.reduce((n, i) => n + i.size, 0))} / ${fmt(sec.total)}` : fmt(sec.total)),
           icon('chev', 'chev')));
       if (open) {
-        const body = h('div', { class: 'cat-body' });
+        const body = h('div', { class: 'cat-body' + (S.justOpened === sec.id ? ' opening' : '') }); // 펼칠 때만 움직인다. 줄을 고를 때마다 목록이 깜빡이면 안 된다
         if (sec.action === 'emptyTrash') body.append(trashActions());
         else {
           body.append(secHeadTools(sec, gone), sortHead(true, '이름', sec.folds));
@@ -1646,12 +1773,13 @@
           for (const it of sec.items.slice(0, shown)) body.append(...[fileRow(sec, it, gone(it.path), true)].flat());
           if (sec.items.length > shown) {
             body.append(h('div', { class: 'cat-more' }, h('button', { class: 'btn small', onclick: () => { S.catShown[sec.id] = shown + 100; renderMain(); } }, `${nf.format(sec.items.length - shown)}개 더 보기`)));
-          }
+          } else if (sec.more > 0) body.append(moreHits(sec));
         }
         card.append(body);
       }
       out.push(card);
     }
+    if (SEEK.reco.cut && words().length) out.push(h('p', { class: 'foot inpane' }, '파일이 아주 많은 폴더는 일부만 살펴봤어요. 그 폴더를 열어서 찾아 주세요.'));
     return out;
   }
   /** 이름 칸. 중복 묶음에서는 경로를 한 줄로 쓰고 서로 다른 부분(마지막 폴더)만 진하게 한다. */
@@ -1741,6 +1869,7 @@
             h('span', { class: 'size num' }, fmt(i.size))));
         }
         if (sec.items.length > shown) col2.append(h('div', { class: 'cat-more' }, h('button', { class: 'btn small', onclick: () => { S.catShown['col:' + sec.id] = shown + 300; renderMain(); } }, `${nf.format(sec.items.length - shown)}개 더 보기`)));
+        else if (sec.more > 0) col2.append(moreHits(sec));
       }
     }
     return [h('div', { class: 'browser columns' }, col1, col2, h('div', { class: 'col wide', 'data-scroll': 'c3' }, detail(sec, it, it ? gone(it.path) : false, false)))];
@@ -1784,8 +1913,9 @@
     }
     const total = kind === 'dups' ? S.result.groups.length : S.result.categories.length;
     if (!total) return [emptyState('done', kind === 'dups' ? '중복된 파일이 없어요' : '추천할 항목이 없어요', kind === 'dups' ? '똑같은 파일을 찾지 못했어요.' : '정리할 만한 파일을 찾지 못했어요.')];
+    if (kind === 'reco') seekReco();
     const secs = sections(kind);
-    if (!secs.length) return [noMatch(kind)];
+    if (!secs.length) return [kind === 'reco' && SEEK.reco.busy ? seekingState() : noMatch(kind)];
     return S.mode === 'columns' ? viewColumns(secs, kind) : S.mode === 'gallery' ? viewGallery(secs, kind) : viewList(secs, kind);
   }
   const browsing = () => (S.view === 'apps' && !!A.apps) || ((S.view === 'dups' || S.view === 'reco' || S.view === 'types' || (S.view === 'photos' && P.state === 'done' && P.groups.length > 0)) && !!S.result && !S.scanning);
@@ -1793,11 +1923,14 @@
 
   // ---------- 검색 · 보기 방식 ----------
   function setQuery(v) {
+    if (S.query === v && $('searchInput').value === v) return;
     S.query = v;
+    T.limit = 100; S.catShown = {}; S.dupShown = 40;
     if ($('searchInput').value !== v) $('searchInput').value = v;
     $('searchBox').classList.toggle('has-text', !!v);
     P.shown = 20;
     renderMain();
+    $('main').scrollTop = 0;
   }
   function openSearch(open) {
     S.searchOpen = open;
@@ -1810,18 +1943,20 @@
     try { localStorage.setItem('mode', m); } catch { /* 저장 못 해도 괜찮음 */ }
     renderMain();
   }
+  /** 검색 칸에 친 글을 전한다. 한글은 마지막 글자가 계속 조합 중으로 남으므로, 잠깐 멈추면 조합 중인 글자까지 그대로 찾는다 */
+  function onTyped(input, fn) {
+    let wait = null;
+    input.addEventListener('input', (e) => { clearTimeout(wait); if (e.isComposing) wait = setTimeout(() => fn(input.value), 160); else fn(input.value); });
+    input.addEventListener('compositionend', () => { clearTimeout(wait); fn(input.value); });
+  }
   function setupTools() {
     initZoom();
     $('searchBtn').append(icon('search'));
     $('searchClear').append(icon('x'));
     $('searchBtn').addEventListener('click', () => openSearch(!S.searchOpen || !S.query ? !S.searchOpen : true));
     $('searchClear').addEventListener('click', () => { setQuery(''); $('searchInput').focus(); });
-    // 한글은 조합이 끝난 뒤에 반영해야 글자가 깨지지 않는다
-    let composing = false;
     const input = $('searchInput');
-    input.addEventListener('compositionstart', () => { composing = true; });
-    input.addEventListener('compositionend', () => { composing = false; setQuery(input.value); });
-    input.addEventListener('input', () => { if (!composing) setQuery(input.value); });
+    onTyped(input, setQuery);
     input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); openSearch(false); } });
     $('viewSeg').replaceChildren(...[['list', '목록', 'list'], ['columns', '계층', 'columns'], ['gallery', '갤러리', 'gallery']].map(([m, label, ic]) =>
       h('button', { 'data-mode': m, title: `${label}으로 보기`, 'aria-label': `${label}으로 보기`, onclick: () => setMode(m) }, icon(ic))));
@@ -2181,7 +2316,7 @@
     const checking = A.apps.filter((a) => a.pending).length;
     // 아직 확인 중인 앱은 '안 쓰는 앱' 목록에도 일단 보여준다 (확인되면 쓰는 앱은 빠진다)
     const list = (A.filter === 'unused' ? A.apps.filter((a) => a.unused || a.pending) : [...A.apps])
-      .filter((a) => matches(a.path) || a.name.toLowerCase().includes(query()))
+      .filter((a) => matches(a.path, a.name))
       .sort((APP_SORTS.find((x) => x[0] === A.sort) || APP_SORTS[0])[1]);
     out.push(h('div', { class: 'caption' }, '설치된 앱', checking ? h('span', { class: 'side num' }, `사용 기록과 용량 확인 중 · ${nf.format(checking)}개 남음`) : null));
     const box = h('div', { class: 'box applist' });
@@ -2206,7 +2341,7 @@
     // 2) 지운 앱이 남긴 파일
     // 지운 앱의 파일에는 사용 날짜가 없으므로, 날짜 순서를 골랐을 때는 큰 것부터 보여준다
     const leftSort = { small: (x, y) => x.size - y.size, name: (x, y) => ko.compare(x.id, y.id), nameR: (x, y) => ko.compare(y.id, x.id) }[A.sort] || ((x, y) => y.size - x.size);
-    const left = (A.left || []).filter((l) => matches(l.path)).sort(leftSort);
+    const left = (A.left || []).filter((l) => matches(l.path, l.id)).sort(leftSort);
     const pickedSize = A.left ? A.left.filter((l) => A.picked.has(l.path)).reduce((n, l) => n + l.size, 0) : 0;
     out.push(h('div', { class: 'caption' }, '지운 앱이 남긴 파일',
       A.left && A.left.length ? h('span', { class: 'side num' }, `${nf.format(A.left.length)}개 · ${fmt(A.left.reduce((n, l) => n + l.size, 0))}`) : null));
@@ -2244,13 +2379,16 @@
 
   // ---------- 파일 종류: 확장자로 찾아서 고르기 ----------
   const T = { exts: new Set(), key: null, items: [], total: 0, totalSize: 0, limit: 100, loading: false, repos: false };
-  function typeKey() { return JSON.stringify([[...T.exts].sort(), sortOf('types'), query(), F.types, T.limit]); }
+  /** 볼 확장자. 고르지 않았어도 검색어가 있으면 찾은 확장자 모두에서 찾는다 */
+  const typeExts = () => (T.exts.size ? [...T.exts].sort() : query() && S.result ? Object.keys(S.result.types || {}) : []);
+  function typeKey() { return JSON.stringify([T.exts.size ? [...T.exts].sort() : !!query(), sortOf('types'), query(), F.types, T.limit]); }
   async function loadTypes() {
     const key = typeKey();
     if (T.loading || T.key === key) return;
     T.loading = true;
     try {
-      const res = T.exts.size ? await api.typesList({ exts: [...T.exts], sort: sortOf('types'), query: query(), filter: F.types, limit: T.limit }) : { items: [], total: 0, totalSize: 0 };
+      const exts = typeExts();
+      const res = exts.length ? await api.typesList({ exts, sort: sortOf('types'), query: query(), filter: F.types, limit: T.limit }) : { items: [], total: 0, totalSize: 0 };
       Object.assign(T, res, { key });
     } catch { Object.assign(T, { items: [], total: 0, totalSize: 0, key }); }
     T.loading = false;
@@ -2263,7 +2401,7 @@
   }
   // 지금 조건에 맞는 파일을 (화면에 다 보이지 않아도) 전부 고른다
   async function selectAllTyped() {
-    const all = await api.typesAll({ exts: [...T.exts], query: query(), filter: F.types }).catch(() => []);
+    const all = await api.typesAll({ exts: typeExts(), query: query(), filter: F.types }).catch(() => []);
     pickAll(all.map(([path, size, repo]) => ({ path, size, repo })));
   }
   function viewTypes() {
@@ -2299,16 +2437,16 @@
 
     // 오른쪽: 고른 확장자의 파일 목록
     const list = h('div', { class: 'col wide typelist', 'data-scroll': 'tl' });
-    if (!T.exts.size) {
+    if (!typeExts().length) {
       list.append(h('div', { class: 'empty small' }, h('div', { class: 'orb' }, icon('types')),
         h('h2', {}, '찾을 확장자를 골라 주세요'),
-        h('p', {}, '왼쪽에서 확장자를 누르면 그 파일만 모아서 보여드려요. 여러 개를 함께 골라도 돼요.')));
+        h('p', {}, '왼쪽에서 확장자를 누르면 그 파일만 모아서 보여드려요. 여러 개를 함께 골라도 돼요. 이름을 알면 오른쪽 위 돋보기로 바로 찾을 수 있어요.')));
     } else {
       loadTypes();
       const fresh = T.key === typeKey();
       list.append(
         h('div', { class: 'tl-head' },
-          h('div', { class: 'tl-title', title: [...T.exts].sort().map((e) => `.${e}`).join(' ') }, [...T.exts].sort().map((e) => `.${e}`).join('  ')),
+          T.exts.size ? h('div', { class: 'tl-title', title: [...T.exts].sort().map((e) => `.${e}`).join(' ') }, [...T.exts].sort().map((e) => `.${e}`).join('  ')) : h('div', { class: 'tl-title' }, '모든 확장자에서 찾기'),
           h('span', { class: 'tl-sum num' }, fresh ? `${nf.format(T.total)}개 · ${fmt(T.totalSize)}` : '찾는 중이에요')),
         !zoomPx() && sortHead(true));
       const sec = { kind: 'types' };
@@ -2319,7 +2457,7 @@
         if (grid) { const on = S.selected.has(f.path); grid.append(bigCard(f, s, on, checkbox(sec, { ...f, name: s.name, label: s.name }, on), !on && f.repo ? repoBadge(zoomPx() < 210) : null)); continue; }
         list.append(fileRow(sec, { ...f, label: s.name, sub: s.dir, name: s.name, dir: s.dir, kind: kindOf(f.path, false) }, S.selected.has(f.path), true));
       }
-      if (!T.items.length && fresh) list.append(h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, '조건에 맞는 파일이 없어요'), narrowed('types') && h('div', { class: 'd wrap' }, '위의 필터나 검색을 지우면 다시 나와요.'))));
+      if (!T.items.length && fresh) list.append(h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, '조건에 맞는 파일이 없어요'), narrowed('types') && h('div', { class: 'd wrap' }, T.exts.size && query() ? '고른 확장자에서만 찾았어요. 다른 확장자에 있을 수도 있어요.' : '위의 필터나 검색을 지우면 다시 나와요.')), T.exts.size > 0 && query() && h('button', { class: 'btn small', id: 'allExts', onclick: () => toggleExts([...T.exts], false) }, '모든 확장자에서 찾기')));
       if (T.total > T.items.length) {
         list.append(h('div', { class: 'cat-more' }, h('button', { class: 'btn small', onclick: () => { T.limit += 200; renderMain(); } }, `${nf.format(T.total - T.items.length)}개 더 보기`)));
       }
@@ -2538,7 +2676,7 @@
   if (api.onMenuScan) api.onMenuScan(startScan);
   if (api.onMenuTrash) api.onMenuTrash(() => (FO ? trashInFolder() : trashSelected()));
   if (api.onMenuUpdate) api.onMenuUpdate(() => checkUpdate(true));
-  if (api.onMenuFind) api.onMenuFind(() => { if (browsing()) openSearch(true); });
+  if (api.onMenuFind) api.onMenuFind(() => { if (FO) { if ($('modalRoot').lastElementChild === FO.root) FO.input.select(); } else if (browsing()) openSearch(true); });
   try { const v = JSON.parse(localStorage.getItem('sort')); if (v && DUP_SORTS.some(([k]) => k === v.key)) S.sort = { key: v.key, dir: v.dir > 0 ? 1 : -1 }; } catch { /* 기본값 사용 */ }
   try { const m = localStorage.getItem('mode'); if (['list', 'columns', 'gallery'].includes(m)) S.mode = m; } catch { /* 기본값 사용 */ }
   setupTools();

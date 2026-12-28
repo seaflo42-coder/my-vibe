@@ -7,6 +7,7 @@
 //   5. 미리보기 크기 조절 막대 (사진 · 파일 종류)
 //   6. 말끔 안에서 폴더를 열어 보고, 몇 개만 또는 폴더째 옮기기
 //   7. 목록의 폴더 줄을 화살표로 펼쳐, 안에 든 것을 하나씩 고르기
+//   8. 검색: 이름 가운데 글자, 폴더 안에 든 파일, 한글 이름, 확장자를 고르지 않은 때까지 어느 탭에서나 찾는다
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -32,7 +33,7 @@ const DATE_OK = { '최근 7일': (d) => d >= AGO(8), '최근 30일': (d) => d >=
 const FOLDER = { 데스크탑: 'Desktop', 문서: 'Documents', 다운로드: 'Downloads', 그림: 'Pictures', 동영상: 'Movies', 라이브러리: 'Library', 휴지통: '.Trash' };
 
 /** 서로 독립된 묶음. 앱을 따로 띄워 나란히 돌린다 */
-const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold'];
+const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find'];
 
 async function checkTabs({ page, home, shot, settle, only }) {
   page.setDefaultTimeout(15000);
@@ -47,9 +48,10 @@ async function checkTabs({ page, home, shot, settle, only }) {
       const m = /\[object[^\]]*\]|undefined|NaN|\bnull\b/.exec(document.body.innerText);
       if (m) out.push(`깨진 글자 "${m[0]}"`);
       const win = document.querySelector('.window').getBoundingClientRect();
-      const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
+      const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .toolbar .search, .sheet .search, .sheet .ibtn, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
       for (const [b, r] of boxes) {
-        if (r.right > win.right - 8 || r.left < win.left) out.push(`창 밖으로 나간 버튼: ${b.innerText}`);
+        const own = b.closest('.sheet'); const box = own ? own.getBoundingClientRect() : win; // 폴더 화면은 그 화면을 기준으로 본다
+        if (r.right > box.right - 8 || r.left < box.left) out.push(`창 밖으로 나간 버튼: ${b.innerText}`);
         if (r.height > 48) out.push(`두 줄로 접힌 버튼: ${b.innerText}`);
         if (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1) out.push(`글자가 잘린 버튼: ${b.innerText}`);
       }
@@ -337,6 +339,11 @@ async function checkTabs({ page, home, shot, settle, only }) {
   const olds = await open.locator('input[data-key]').evaluateAll((els) => els.map((e) => e.dataset.key));
   assert.strictEqual(olds.length, 2);
   const folder = olds.find((p) => p.endsWith('com.apple.Safari')); // 파일이 아니라 폴더를 지운다
+  // 줄을 고를 때 펼쳐 둔 목록이 깜빡이거나 움직이지 않는다
+  await new Promise((ok) => setTimeout(ok, 500));
+  await open.locator('input[data-key]').first().click();
+  assert.strictEqual(await page.evaluate(() => document.getAnimations().filter((a) => a.effect.target.closest('#main') && a.constructor.name === 'CSSAnimation').length), 0, '고를 때 목록이 다시 나타나는 움직임이 없음');
+  await open.locator('input[data-key]').first().click();
   let r = await removeAndStay('정리 추천', folder);
   assert.ok(Math.abs(await top() - y0) < 120, `보던 위치가 그대로 (${y0} → ${await top()})`);
   let [t0, b0] = await mainBox();
@@ -490,7 +497,7 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await settle(500);
   await shot('t6-folder-documents');
   await page.click('.sheet .crumbs button:has-text("홈")');
-  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '홈');
+  await page.waitForFunction(() => document.querySelector('.sheet h2').textContent === '홈' && !document.querySelector('.sheet .sub').textContent.includes('까지 쟀어요'));
   assert.ok(await page.locator('.sheet .row', { hasText: 'Pictures' }).locator('input').isDisabled(), '기본 폴더는 고를 수도 없음');
   assert.ok(await page.locator('#folderAllBtn').isDisabled());
   // 다시 안으로 들어가 폴더째 지운다 (고를 수 없는 폴더도 두 번 누르면 열린다)
@@ -596,6 +603,125 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await page.fill('#searchInput', 'old');
   await page.waitForFunction(() => document.querySelectorAll('.applist .cell').length === 1);
   await page.click('#searchClear');
+  }
+
+  // ---------- 8. 검색 ----------
+  if (only === 'find') {
+  const old = path.join(home, 'Downloads/2023 목업 자료');
+  const mug = path.join(old, '제품/컵/white_mug_front.png');
+  const names = () => page.locator('#main label.row .name').allInnerTexts();
+  const inputOf = (p) => page.locator(`#main input[data-key$="${p}"]`);
+  const rowOf = (p) => page.locator('#main label.row').filter({ has: page.locator(`input[data-key$="${p}"]`) });
+  const search = async (q) => { if (!(await page.locator('#searchBox.open').count())) await page.click('#searchBtn'); await page.fill('#searchInput', q); };
+  const found = (n) => page.waitForFunction((k) => { const t = document.querySelector('#toolbar .sub'); return t && t.innerText.trim() === `검색 결과 ${k}개`; }, n);
+  await goTab('정리 추천');
+  // 이름 가운데 글자로, 폴더 안에 든 것까지. 대문자와 소문자는 가리지 않는다
+  await search('mug');
+  await found(2);
+  assert.deepStrictEqual((await names()).sort(), ['set-MUG-04.zip', 'white_mug_front.png']);
+  assert.strictEqual(await inputOf(old).count(), 0, '이름이 맞지 않는 바깥 폴더는 나오지 않음');
+  assert.match(await page.locator('#main label.row', { hasText: 'white_mug' }).locator('.dir').innerText(), /Downloads\/2023 목업 자료\/제품\/컵$/, '어디에 있는지 보여줌');
+  assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'searchInput', '결과가 나와도 계속 글자를 칠 수 있음');
+  await settle(400);
+  await shot('t8-find');
+  await sound('폴더 안까지 검색');
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 720 }); await settle(200); await sound(`폴더 안까지 검색 ${w}`); await shot(`t8-find-${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  // 자모로 나뉘어 적힌 한글 이름, 여러 낱말, 우리말 폴더 이름
+  await search('머그컵'); await found(1);
+  await search('컵 mug'); await found(1);
+  await search('다운로드 front'); await found(1);
+  await search('목업'); await found(1);
+  assert.strictEqual(await inputOf(old).count(), 1, '폴더 이름이 맞으면 폴더 하나로');
+  // 다른 보기에서도 같은 결과
+  await search('mug'); await found(2);
+  await page.click('#viewSeg [data-mode="columns"]');
+  await page.waitForFunction(() => document.querySelectorAll('.col')[1].querySelectorAll('.crow').length === 2);
+  await page.click('#viewSeg [data-mode="gallery"]');
+  await page.waitForFunction(() => document.querySelectorAll('.strip .cellthumb').length === 2);
+  await page.click('#viewSeg [data-mode="list"]');
+  // 찾은 것을 고른 채 검색을 지우면, 폴더 줄에 안에서 고른 개수가 남는다
+  await inputOf(mug).click();
+  assert.match(await text('#cmdbar .info b'), /^1개 선택$/);
+  await search('');
+  for (let i = 0; i < 20 && !(await inputOf(old).count()); i++) { const shut = page.locator('.cat:not(.open) .cat-head').first(); if (!(await shut.count())) break; await shut.click(); }
+  assert.match(await rowOf(old).innerText(), /안에서 1개 선택/);
+  assert.ok(!/다른 탭/.test(await text('#cmdbar .info')), '안에서 고른 것은 이 탭의 것');
+  // 폴더째 고른 뒤, 검색으로 찾은 하나만 끄면 그것만 남긴다
+  await inputOf(old).click();
+  await search('white_mug'); await found(1);
+  assert.ok(await inputOf(mug).isChecked(), '폴더째 고르면 안에서 찾은 것도 고른 것');
+  await inputOf(mug).click();
+  await page.waitForFunction((p) => !document.querySelector(`#main input[data-key$="${p}"]`).checked, mug);
+  await search('mug'); await found(2);
+  assert.ok(await inputOf(path.join(old, '제품/set-MUG-04.zip')).isChecked(), '나머지는 고른 그대로');
+  await page.click('#cmdbar .p-clear');
+  // 지워도 검색 결과 그 자리에
+  await inputOf(mug).click();
+  await page.click('#trashBtn');
+  await page.click('.modal .btn.primary');
+  await found(1);
+  assert.ok(!fs.existsSync(mug) && fs.existsSync(path.join(old, '제품/컵/plate.png')));
+  assert.strictEqual(await where(), '정리 추천');
+  assert.strictEqual(await page.inputValue('#searchInput'), 'mug');
+  // 남은 폴더도 이어서 지울 수 있다
+  await search('목업'); await found(1);
+  await inputOf(old).hover();
+  // 폴더 화면 안에서도 안쪽까지 찾는다
+  await rowOf(old).locator('[aria-label^="말끔에서"]').click();
+  await page.waitForSelector('.sheet .row');
+  await page.fill('#folderSearch', '머그');
+  await page.waitForFunction(() => document.querySelectorAll('.sheet-list .row').length === 1 && /검색 결과 1개$/.test(document.querySelector('.sheet-top .sub').innerText));
+  assert.match(await text('.sheet-list .row .dir'), /^제품$/);
+  await page.locator('#folderSearch').pressSequentially('컵 시');
+  assert.strictEqual(await page.inputValue('#folderSearch'), '머그컵 시', '다시 그려져도 치던 글자가 그대로');
+  await page.waitForFunction(() => document.querySelectorAll('.sheet-list .row').length === 1);
+  await page.locator('.sheet-list .row input').click();
+  assert.match(await text('.sheet .info'), /^1개 선택/);
+  await settle(400);
+  await shot('t8-find-folder');
+  await sound('폴더 화면 검색');
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 720 }); await settle(200); await sound(`폴더 화면 검색 ${w}`); await shot(`t8-find-folder-${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  await page.fill('#folderSearch', 'zzz');
+  await page.waitForSelector('.sheet-list .t:has-text("맞는 이름이 이 폴더 안에 없어요")');
+  await page.press('#folderSearch', 'Escape');
+  assert.strictEqual(await page.inputValue('#folderSearch'), '');
+  assert.ok(await page.locator('.sheet').count(), 'Esc는 검색어부터 지움');
+  assert.match(await text('.sheet .info'), /^1개 선택/, '검색을 지워도 고른 것은 그대로');
+  await page.click('#folderPickBtn');
+  await page.click('.modal .btn.primary');
+  await page.waitForFunction(() => /고른 항목 없음/.test(document.querySelector('.sheet .info').innerText));
+  assert.ok(!fs.existsSync(path.join(old, '제품', '머그컵 시안.psd'.normalize('NFD'))) && fs.existsSync(path.join(old, '제품/set-MUG-04.zip')));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.sheet', { state: 'detached' });
+
+  // 이 탭에 없는 파일이면 어디서 찾을 수 있는지 알려 주고, 한 번에 옮겨 간다
+  await goTab('중복 파일');
+  await search('set-mug');
+  await page.waitForSelector('#main .empty h2');
+  assert.deepStrictEqual(await page.locator('#cmdbar .p-rec, #cmdbar .p-new').evaluateAll((els) => els.map((b) => b.disabled)), [true, true], '고를 것이 없으면 버튼이 흐림');
+  const mid = await page.locator('#main .empty').evaluate((e) => { const c = (x) => { const r = x.getBoundingClientRect(); return r.left + r.width / 2; }; const b = [...e.querySelectorAll('.actions-row .btn')].map((x) => x.getBoundingClientRect()); return Math.abs(c(e.querySelector('h2')) - (b[0].left + b[b.length - 1].right) / 2); });
+  assert.ok(mid < 2, `빈 화면의 버튼이 가운데 (${mid})`);
+  await settle(300);
+  await shot('t8-find-none');
+  await page.click('#searchTypes');
+  assert.strictEqual(await where(), '파일 종류');
+  await page.waitForSelector('.typelist label.row:has-text("set-MUG-04.zip")');
+  assert.match(await text('#toolbar .sub'), /^검색 결과 1개$/);
+  assert.match(await text('.tl-title'), /모든 확장자/);
+  assert.strictEqual(await page.locator('.typelist label.row').count(), 1);
+  await settle(300);
+  await shot('t8-find-types');
+  await sound('모든 확장자에서 검색');
+  // 고른 확장자에 없으면 그렇다고 알려 준다
+  await search('');
+  await page.click('.tchip[data-ext="psd"]');
+  await search('set-mug');
+  await page.click('#allExts');
+  await page.waitForSelector('.typelist label.row:has-text("set-MUG-04.zip")');
+  await search('');
+  await page.waitForFunction(() => !document.querySelector('.typelist label.row'));
   }
 }
 
