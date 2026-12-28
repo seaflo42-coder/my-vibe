@@ -30,6 +30,11 @@ async function run(part) {
     const put = (n, size) => fs.writeFileSync(path.join(old, n), require('crypto').randomBytes(size));
     put('제품/컵/white_mug_front.png', 900000); put('제품/컵/plate.png', 400000); put('제품/set-MUG-04.zip', 700000); put('안내.txt', 2000);
     put(`제품/${'머그컵 시안.psd'.normalize('NFD')}`, 500000);
+    // 열리지 않는 사진 네 장: 둘은 이름만 png, 둘은 머리글만 멀쩡함. 맥은 이런 파일에 똑같은 아이콘을 주므로 한 묶음이 되면 안 된다
+    const bad = path.join(home, 'Pictures/깨진 사진');
+    fs.mkdirSync(bad, { recursive: true });
+    const head = Buffer.from('89504e470d0a1a0a0000000d49484452000003200000025808020000000000000000000000', 'hex');
+    for (const n of ['a.png', 'b.png']) fs.writeFileSync(path.join(bad, `깨짐 ${n}`), Buffer.concat([head, require('crypto').randomBytes(300000)]));
     const t = new Date(Date.now() - 400 * 86400000);
     for (const p of ['제품/컵/white_mug_front.png', '제품/컵/plate.png', '제품/set-MUG-04.zip', '안내.txt', `제품/${'머그컵 시안.psd'.normalize('NFD')}`, '제품/컵', '제품', '']) fs.utimesSync(path.join(old, p), t, t);
   }

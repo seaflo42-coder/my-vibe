@@ -44,14 +44,24 @@ function parseSize(b) {
   return null;
 }
 
-async function imageSize(file) {
+/** 머리글이 정말 사진인지. 이름만 .png이고 속은 다른 것이거나 깨진 파일을 가려낸다 */
+function isPhoto(b) {
+  if (b.length < 12) return false;
+  const s = b.toString('latin1', 0, 12);
+  return b.readUInt32BE(0) === 0x89504e47 || (b[0] === 0xff && b[1] === 0xd8) || s.startsWith('GIF8') || s.startsWith('BM')
+    || (s.startsWith('RIFF') && s.endsWith('WEBP')) || s.slice(4, 8) === 'ftyp' || s.startsWith('II*\0') || s.startsWith('MM\0*') || s.startsWith('II+\0') || s.startsWith('MM\0+');
+}
+
+/** 사진 머리글을 읽어 {ok: 사진이 맞는지, w, h}를 돌려준다. 열 수 없으면 ok는 false */
+async function imageHead(file) {
   let fh;
   try {
     fh = await fsp.open(file, 'r');
     const buf = Buffer.alloc(512 * 1024);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-    return parseSize(buf.subarray(0, bytesRead));
-  } catch { return null; } finally { if (fh) await fh.close(); }
+    const b = buf.subarray(0, bytesRead);
+    return { ok: isPhoto(b), ...parseSize(b) };
+  } catch { return { ok: false }; } finally { if (fh) await fh.close(); }
 }
 
-module.exports = { parseSize, imageSize };
+module.exports = { parseSize, isPhoto, imageHead };

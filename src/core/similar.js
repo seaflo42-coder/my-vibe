@@ -49,6 +49,14 @@ function pattern(px, at = 0) {
   return { rows, detailed: Math.sqrt(dev / lum.length) > 7 && ones >= 12 };
 }
 
+/** 맥이 사진을 열지 못했을 때 대신 주는 파일 아이콘과 같은 그림인지. stock: 그 확장자 아이콘의 색 요약 */
+function isStock(px, stock) {
+  if (!px || !stock) return false;
+  let sum = 0;
+  for (let i = 0; i < PIX; i++) sum += Math.abs(px[i] - stock[i]);
+  return sum / PIX < 2;
+}
+
 const POP = new Uint8Array(1 << 15);
 for (let i = 1; i < POP.length; i++) POP[i] = POP[i >> 1] + (i & 1);
 
@@ -119,4 +127,4 @@ function pickBest(files) {
   return [...files].sort((a, b) => (a.repo ? 0 : 1) - (b.repo ? 0 : 1) || area(b) - area(a) || b.size - a.size || a.mtimeMs - b.mtimeMs)[0];
 }
 
-module.exports = { PIX, PHOTO_EXTS, MAX_GROUP, shrink, pattern, groupSimilar, pickBest };
+module.exports = { PIX, PHOTO_EXTS, MAX_GROUP, shrink, pattern, isStock, groupSimilar, pickBest };

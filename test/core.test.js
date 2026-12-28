@@ -556,6 +556,24 @@ test('비슷한 사진: 거의 같은 사진만 묶고, 다른 사진·단색 �
   assert.strictEqual(parseSize(Buffer.alloc(100)), null);
 });
 
+test('비슷한 사진: 속이 사진이 아니거나 열리지 않아 아이콘으로 나온 것은 견주지 않는다', async () => {
+  const sim = require('../src/core/similar');
+  const { isPhoto, imageHead } = require('../src/core/imagesize');
+  const at = (hex) => Buffer.concat([Buffer.from(hex, 'hex'), Buffer.alloc(20)]);
+  for (const h of ['89504e470d0a1a0a', 'ffd8ffe0', '474946383961', '424d', '524946460000000057454250', '0000001866747970', '49492a00', '4d4d002a']) assert.ok(isPhoto(at(h)), h);
+  for (const h of ['00000000', '504b0304', '25504446', '3c68746d6c3e']) assert.ok(!isPhoto(at(h)), h);
+  assert.ok(!isPhoto(Buffer.alloc(3)));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-photo-'));
+  fs.writeFileSync(path.join(dir, 'fake.png'), 'not a picture at all, really');
+  assert.deepStrictEqual(await imageHead(path.join(dir, 'fake.png')), { ok: false });
+  assert.deepStrictEqual(await imageHead(path.join(dir, '없음.png')), { ok: false });
+  fs.rmSync(dir, { recursive: true });
+  const icon = new Uint8Array(sim.PIX).map((_, i) => (i * 7) % 256);
+  assert.ok(sim.isStock(icon.map((v) => Math.min(255, v + 1)), icon));
+  assert.ok(!sim.isStock(icon.map((v) => 255 - v), icon));
+  assert.ok(!sim.isStock(icon, undefined));
+});
+
 test('필터: 크기 · 날짜 · 위치 · 프로젝트 조건', () => {
   const F = require('../src/renderer/filter');
   const home = '/Users/me'; const now = Date.now(); const DAY = 86400000;

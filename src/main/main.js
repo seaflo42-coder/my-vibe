@@ -559,6 +559,23 @@ async function markOf(p) {
     return px && { px, ratio: width / height };
   } catch { return null; } finally { clearTimeout(timer); }
 }
+// 맥은 열 수 없는 사진에 오류를 내지 않고 파일 아이콘을 대신 준다. 그대로 두면 서로 다른 깨진 사진이
+// 똑같은 그림으로 보여 한 묶음이 되므로, 확장자마다 그 아이콘이 어떤 그림인지 먼저 알아 두고 걸러 낸다.
+async function stockIcons(exts) {
+  const out = new Map();
+  if (!IS_MAC) return out;
+  const dir = await fsp.mkdtemp(path.join(app.getPath('temp'), 'malkkeum-icon-')).catch(() => null);
+  if (!dir) return out;
+  try {
+    await mapLimit([...exts], 6, async (e) => {
+      const p = path.join(dir, `x.${e}`);
+      await fsp.writeFile(p, 'x'.repeat(64));
+      const m = await markOf(p);
+      if (m) out.set(e, m.px);
+    });
+  } catch { /* 못 만들면 머리글 확인만으로 가려낸다 */ } finally { await fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+  return out;
+}
 /** 비교할 사진들. 완전히 똑같은 사본은 '중복 파일'에서 다루므로 하나만 넣는다 */
 function photoFiles() {
   const copies = new Set(lastScan.dupGroups.flatMap((g) => g.files.filter((f) => f.path !== g.keep).map((f) => f.path)));
@@ -609,7 +626,11 @@ ipcMain.handle('photos:scan', async (_e, level) => {
   });
   if (fresh.length) await saveMarks(files); // 중간에 멈춰도 여기까지 한 일은 다음에 이어 쓴다
   if (run !== photos.run) return null;
-  const usable = files.filter((f) => marks.has(markKey(f)));
+  // 전에 저장해 둔 요약에도 아이콘이 섞여 있을 수 있어 쓸 때마다 거른다
+  const extOf = (p) => path.extname(p).slice(1).toLowerCase();
+  const stock = await stockIcons(new Set(files.map((f) => extOf(f.path))));
+  if (run !== photos.run) return null;
+  const usable = files.filter((f) => { const m = marks.get(markKey(f)); return m && !similar.isStock(m.px, stock.get(extOf(f.path))); });
   photos.items = usable.map((f) => ({ path: f.path, size: f.size, mtimeMs: f.mtimeMs, ratio: marks.get(markKey(f)).ratio, ...(f.repo ? { repo: true } : null) }));
   photos.pixels = new Uint8Array(usable.length * similar.PIX);
   usable.forEach((f, i) => photos.pixels.set(marks.get(markKey(f)).px, i * similar.PIX));

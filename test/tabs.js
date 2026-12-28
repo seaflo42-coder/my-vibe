@@ -118,7 +118,8 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await page.click('#photoBtn');
   await page.waitForSelector('.pgroup', { timeout: 60000 });
   await page.click('.seg [data-level="near"]');
-  await page.waitForFunction(() => document.querySelectorAll('.pgroup').length === 4);
+  await page.waitForFunction(() => document.querySelectorAll('.pgroup').length === 4, null, { timeout: 15000 }).catch(async (e) => { console.error('사진 묶음:', await page.locator('.pgroup').evaluateAll((els) => els.map((x) => x.innerText.replace(/\s+/g, ' ').slice(0, 200)))); throw e; });
+  assert.ok(!/깨짐|mug|plate/.test(await page.locator('#main').innerText()), '열리지 않는 사진은 비슷한 사진으로 묶지 않음');
   await page.click('.nav-item:has-text("파일 종류")');
   for (const x of ['psd', 'ai', 'eps', 'png', 'mov', 'mp4', 'zip', 'bin']) if (await page.locator(`.tchip[data-ext="${x}"]`).count()) await page.click(`.tchip[data-ext="${x}"]`);
   await page.waitForFunction(() => document.querySelectorAll('.typelist label.row').length > 15);
