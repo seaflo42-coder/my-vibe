@@ -304,8 +304,7 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await settle(300);
   await shot('t5-photos-small');
   await page.click('#zoomIn');
-  await new Promise((ok) => setTimeout(ok, 80));
-  assert.strictEqual(await slider.inputValue(), '20');
+  await page.waitForFunction(() => document.getElementById('zoom').value === '20'); // 느린 기계에서도 다음 화면 갱신까지 기다린다
   await goTab('파일 종류');
   assert.strictEqual(await page.locator('.typelist .pcard').count(), 0, '처음에는 목록');
   const lines = await page.locator('.typelist label.row').count();
