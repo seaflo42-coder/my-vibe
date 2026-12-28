@@ -123,6 +123,19 @@ async function run(part) {
     assert.notStrictEqual(await page.locator('.strip-wrap .count').innerText(), before);
     await settle(500);
     await shot('3c-gallery');
+    // Shift: 갤러리와 계층에서도 지금 보는 항목부터 누른 항목까지 고른다. 묶음마다 하나는 남는다
+    await page.click('.toolsrow button:has-text("선택 해제")');
+    await page.locator('.strip .cellthumb').first().click();
+    await page.locator('.strip .cellthumb').last().click({ modifiers: ['Shift'] });
+    assert.strictEqual(await page.locator('.strip .cellthumb.picked').count(), 4, '갤러리 Shift 범위 선택');
+    await page.click('#viewSeg [data-mode="columns"]');
+    await page.click('.toolsrow button:has-text("선택 해제")');
+    const crows = page.locator('.col').nth(1).locator('.crow');
+    await page.locator('.col').first().locator('.crow').first().click();
+    await crows.first().locator('.text').click();
+    await crows.last().locator('.text').click({ modifiers: ['Shift'] });
+    assert.strictEqual(await page.locator('.col').nth(1).locator('.crow.picked').count(), await crows.count() - 1, '계층 Shift 범위 선택');
+    await page.click('.toolsrow button:has-text("추천대로 고르기")');
     await page.click('#viewSeg [data-mode="list"]');
 
     // 정리 추천
@@ -230,7 +243,7 @@ async function run(part) {
     // 작업 폴더 사진: 전부 그 안이면 버튼 대신 까닭을, 일부만 그 안이면 밖의 것만 고르는 버튼을 보여준다
     const dune = page.locator('.pgroup', { hasText: 'dune-1.png' });
     assert.strictEqual(await dune.locator('.group-head button').count(), 0);
-    assert.ok((await dune.locator('.group-head').innerText()).includes('하나씩 골라 주세요'));
+    assert.ok((await dune.locator('.group-head').innerText()).includes('직접 골라 주세요'));
     const snow = page.locator('.pgroup', { hasText: 'snow-3.png' });
     await snow.locator('button:has-text("작업 폴더 밖 사진만 고르기")').click();
     assert.deepStrictEqual(await snow.locator('.pcard.picked .name').allInnerTexts(), ['snow-3.png']);
@@ -239,6 +252,30 @@ async function run(part) {
     await shot('10d-photos-repo');
     await snow.locator('button:has-text("선택 해제")').click();
     const sea = page.locator('.pgroup', { hasText: 'IMG_2041.png' });
+    // Shift: 여러 묶음에 걸쳐 고르되, 사이에 낀 추천 사진과 작업 폴더 사진은 건너뛰고 알려 준다
+    const picked = async () => (await page.locator('.pcard.picked .name').allInnerTexts()).sort();
+    const shift = { modifiers: ['Shift'] };
+    await sea.locator('.pcard:not(:has(.keep)) input').first().click();
+    await snow.locator('.pcard:not(:has(.keep)) input').click(shift);
+    const swept = await picked();
+    assert.strictEqual(swept.length, 4, swept.join());
+    assert.ok(swept.includes('snow-3.png') && !swept.includes('snow-1.png') && !swept.includes('snow-2.png'));
+    assert.strictEqual(await page.locator('.pcard:not(.picked) .keep:not(.repo)').count(), 2, '추천 사진은 묶음마다 남음');
+    await page.waitForSelector('.toast:has-text("건너뛰었어요")');
+    // 시작과 끝을 모두 작업 폴더 사진으로 누르면 그 사이의 작업 폴더 사진도 고른다. 지우기 전에 한 번 더 알린다
+    await snow.locator('.pcard', { hasText: 'snow-2.png' }).locator('.pshot').click({ position: { x: 100, y: 80 } });
+    await dune.locator('.pcard').nth(1).locator('.pshot').click({ position: { x: 100, y: 80 }, ...shift });
+    assert.ok((await picked()).includes('snow-2.png'));
+    assert.ok(await dune.locator('.pcard.picked').count() >= 1);
+    await snow.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    await page.click('#trashBtn');
+    assert.match(await page.locator('.modal .warnline').innerText(), /안의 파일 [23]개/);
+    await settle(4200);
+    await shot('10e-photos-shift-confirm');
+    await page.click('.modal .btn:has-text("취소")');
+    // 같은 방식으로 한꺼번에 해제
+    await page.click('#actionbar button:has-text("선택 해제")');
+    assert.deepStrictEqual(await picked(), []);
     assert.ok(!(await sea.locator('.pcard:has(.keep)').innerText()).includes('작게'), '화소가 많은 사진을 남길 사진으로 추천');
     await sea.locator('button:has-text("한 장만 남기기")').click();
     assert.strictEqual(await sea.locator('.pcard.picked').count(), 2);

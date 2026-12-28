@@ -535,3 +535,4 @@ main.fill { overflow: hidden; padding-bottom: 90px; -webkit-mask-image: none; ma
 .pmeta .d { font: var(--t-caption); color: var(--label2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pmeta .keep { display: inline-block; margin-top: 6px; font: var(--t-micro); padding: 3px 9px; border-radius: 99px; color: #7ee79a; background: rgba(50,215,75,.16); }
 .pmeta .keep.repo { color: #9ecbff; background: rgba(10,132,255,.18); }
+.modal .warnline { display: block; margin-top: 10px; color: #ffc266; }

@@ -289,11 +289,13 @@
     if (S.busy || !S.selected.size) return;
     const count = S.selected.size;
     const gain = selGain();
+    const inRepo = [...S.selected.keys()].filter((p) => REPO.has(p)).length;
     const ok = await modal({
       glyph: 'trash',
       title: `${nf.format(count)}개 항목, ${fmt(selTotal())}를 휴지통으로 옮길까요?`,
-      body: `바로 지워지지 않아요. 잘못 골랐다면 휴지통에서 다시 꺼낼 수 있어요.${gain.shared
+      body: [`바로 지워지지 않아요. 잘못 골랐다면 휴지통에서 다시 꺼낼 수 있어요.${gain.shared
         ? ` 이 가운데 ${nf.format(gain.shared)}개는 원본과 공간을 나눠 쓰는 사본이라, 실제로 늘어나는 공간은 약 ${fmt(gain.real)}예요.` : ''}`,
+      inRepo > 0 && h('span', { class: 'warnline num' }, `작업 폴더(저장소) 안의 파일 ${nf.format(inRepo)}개가 들어 있어요. 그 프로젝트에서 쓰는 파일인지 확인해 주세요.`)],
       list: selectionBreakdown(),
       confirm: '휴지통으로 이동',
     });
@@ -855,19 +857,37 @@
         return false;
       }
     }
-    toggle(it.path, it.size, on);
+    pickFile(it, on);
     return true;
   }
+  // 고른 것 가운데 작업 폴더(저장소) 안의 파일이 몇 개인지 지우기 직전에 알려 주려고 적어 둔다
+  const REPO = new Set();
+  function pickFile(it, on) { if (on && it.repo) REPO.add(it.path); toggle(it.path, it.size, on); }
   // ---------- Shift로 범위 고르기 ----------
   // 하나를 누른 뒤 Shift를 누른 채 다른 줄을 누르면, 그 사이의 줄이 모두 같은 상태가 된다 (Finder와 같은 방식).
+  // 사이에 낀 "원본 추정 · 추천" 파일과 작업 폴더 파일은 실수로 고르지 않게 건너뛴다.
+  // 다만 시작과 끝을 모두 작업 폴더 파일로 직접 눌렀다면, 그 파일들을 고르려는 뜻이므로 작업 폴더 파일도 함께 고른다.
   const RANGE = { anchor: null, shift: false, reg: new Map() };
   document.addEventListener('mousedown', (e) => {
     RANGE.shift = e.shiftKey;
-    if (e.shiftKey && e.target.closest && e.target.closest('label.row')) e.preventDefault(); // 글자가 드래그 선택되지 않게
+    if (e.shiftKey && e.target.closest && e.target.closest('label.row, .pcard, .crow, .cellthumb')) e.preventDefault(); // 글자가 드래그 선택되지 않게
   }, true);
   document.addEventListener('keydown', () => { RANGE.shift = false; }, true);
-  /** 체크 상자에 범위 고르기를 붙인다. apply(on, quiet)는 그 줄 하나를 고르거나 해제한다. 범위로 처리했으면 true. */
-  function rangeKey(key, apply) { RANGE.reg.set(key, apply); return key; }
+  /** 줄 하나를 범위 고르기에 등록한다. it: 그 줄의 파일 { keep, repo }, apply(on): 그 줄 하나를 고르거나 해제 */
+  function rangeKey(key, it, apply) { RANGE.reg.set(key, { it, apply }); return key; }
+  /** 범위 안의 줄들을 한꺼번에 처리한다. 누른 줄(to) 자체는 부른 쪽에서 따로 처리한다 */
+  function applyRange(rows, from, to, on) {
+    const repoToo = !!(from.it.repo && to.it.repo);
+    let skipped = 0;
+    for (const r of rows) {
+      if (r === to) continue;
+      if (on && r.it.keep) continue;
+      if (on && r.it.repo && !repoToo) { if (r !== from) skipped++; continue; }
+      r.apply(on);
+    }
+    if (skipped) toast(`작업 폴더 안의 파일 ${nf.format(skipped)}개는 건너뛰었어요. 함께 고르려면 시작과 끝을 모두 작업 폴더 파일로 눌러 주세요.`);
+  }
+  /** 체크 상자를 눌렀을 때: Shift를 누르고 있었으면 앞서 누른 줄부터 여기까지 처리하고 true */
   function rangePick(key, on) {
     const anchor = RANGE.anchor;
     RANGE.anchor = key;
@@ -875,13 +895,22 @@
     const keys = [...document.querySelectorAll('#main input[data-key]')].map((x) => x.dataset.key);
     const a = keys.indexOf(anchor), b = keys.indexOf(key);
     if (a < 0 || b < 0) return false;
-    const fns = keys.slice(Math.min(a, b), Math.max(a, b) + 1).map((k) => RANGE.reg.get(k)).filter(Boolean);
-    for (const fn of fns) fn(on, true);
+    const rows = keys.slice(Math.min(a, b), Math.max(a, b) + 1).map((k) => RANGE.reg.get(k)).filter(Boolean);
+    applyRange(rows, RANGE.reg.get(anchor), RANGE.reg.get(key), on);
     return true;
   }
+  /** 계층 · 갤러리: 지금 보고 있는 항목(here)부터 Shift로 누른 항목(x)까지 고르거나 해제한다 */
+  function rangeTo(kind, list, here, x) {
+    const on = !S.selected.has(x.i.path);
+    const rows = list.map(({ s, i }) => ({ it: i, apply: (v) => toggleItem(s, i, v, true) }));
+    const a = Math.max(0, list.findIndex((y) => y.i === here)), b = list.indexOf(x);
+    applyRange(rows.slice(Math.min(a, b), Math.max(a, b) + 1), rows[a], rows[b], on);
+    toggleItem(x.s, x.i, on, a !== b);
+    S.cur[kind] = { sec: x.s.id, item: x.i.path };
+    render();
+  }
   function checkbox(sec, it, on) {
-    // 범위로 고를 때는 "원본 추정" 파일은 건너뛰어, 실수로 원본까지 고르지 않게 한다
-    const key = rangeKey(`${sec.id || sec.kind || ''}|${it.path}`, (v, quiet) => { if (!(quiet && v && (it.keep || it.repo))) toggleItem(sec, it, v, quiet); });
+    const key = rangeKey(`${sec.id || sec.kind || ''}|${it.path}`, it, (v) => toggleItem(sec, it, v, true));
     return h('input', {
       type: 'checkbox', checked: on, 'aria-label': `${it.name} 선택`, 'data-key': key,
       onclick: (e) => e.stopPropagation(),
@@ -1042,9 +1071,10 @@
         const tools = secHeadTools(sec, gone);
         if (tools) col2.append(tools);
         const shown = S.catShown['col:' + sec.id] || 200;
+        const colItems = sec.items.map((x) => ({ s: sec, i: x }));
         for (const i of sec.items.slice(0, shown)) {
           const on = gone(i.path);
-          col2.append(h('div', { class: 'crow' + (on ? ' picked' : ''), role: 'option', 'aria-selected': String(i === it), onclick: () => pick(kind, sec.id, i.path), ondblclick: () => preview(i.path) },
+          col2.append(h('div', { class: 'crow' + (on ? ' picked' : ''), role: 'option', 'aria-selected': String(i === it), onclick: (e) => (e.shiftKey ? rangeTo(kind, colItems, it, colItems.find((x) => x.i === i)) : pick(kind, sec.id, i.path)), ondblclick: () => preview(i.path) },
             checkbox(sec, i, on),
             !sec.group && thumb(i.path, i.isDir),
             sec.group ? h('div', { class: 'text' }, h('div', { class: 'name', title: i.path }, h('span', { class: 'pre' }, i.pre), i.leaf), h('div', { class: 'dir' }, i.sub))
@@ -1078,7 +1108,7 @@
       const on = gone(x.i.path);
       strip.append(h('button', {
         class: 'cellthumb' + (on ? ' picked' : ''), role: 'option', 'aria-selected': String(x === here), title: x.i.name,
-        onclick: () => pick(kind, x.s.id, x.i.path), ondblclick: () => preview(x.i.path),
+        onclick: (e) => (e.shiftKey ? rangeTo(kind, flat, here.i, x) : pick(kind, x.s.id, x.i.path)), ondblclick: () => preview(x.i.path),
       }, thumb(x.i.path, x.i.isDir, 'md', 144), on && h('span', { class: 'tick' }, icon('check'))));
     }
     return [h('div', { class: 'toolsrow' }, sortChips(), h('span', { class: 'grow' }), kind === 'dups' && dupActions()),
@@ -1492,7 +1522,7 @@
           const on = A.picked.has(l.path);
           return h('label', { class: 'row' + (on ? ' picked' : '') },
             h('input', { type: 'checkbox', checked: on, 'aria-label': `${l.id} 선택`,
-              'data-key': rangeKey(`left|${l.path}`, (v) => { if (v) A.picked.add(l.path); else A.picked.delete(l.path); }),
+              'data-key': rangeKey(`left|${l.path}`, l, (v) => { if (v) A.picked.add(l.path); else A.picked.delete(l.path); }),
               onchange: (e) => { const v = e.target.checked; rangePick(`left|${l.path}`, v); if (v) A.picked.add(l.path); else A.picked.delete(l.path); renderMain(); } }),
             h('span', { class: 'thumb' }, icon('ghost')),
             h('div', { class: 'file' }, h('div', { class: 'name', title: l.path }, l.id), h('div', { class: 'dir' }, split(l.path).dir)),
@@ -1642,10 +1672,11 @@
   }
   function photoCard(g, f, on) {
     const s = split(f.path);
-    const flip = () => { toggle(f.path, f.size, !S.selected.has(f.path)); render(); };
+    const key = rangeKey(`photo|${f.path}`, { ...f, keep: f.path === g.keep }, (v) => pickFile(f, v));
+    const flip = (e) => { const v = e.target.checked; rangePick(key, v); pickFile(f, v); render(); };
     return h('label', { class: 'pcard' + (on ? ' picked' : ''), ondblclick: (e) => { e.preventDefault(); preview(f.path); } },
       h('div', { class: 'pshot' }, thumb(f.path, false, 'ph', 360),
-        h('input', { type: 'checkbox', checked: on, 'aria-label': `${s.name} 선택`, onchange: flip }),
+        h('input', { type: 'checkbox', checked: on, 'aria-label': `${s.name} 선택`, 'data-key': key, onchange: flip }),
         h('span', { class: 'pacts' }, iconBtn('eye', '미리보기', () => preview(f.path)), iconBtn('finder', 'Finder에서 보기', () => api.reveal(f.path)))),
       h('div', { class: 'pmeta' },
         h('div', { class: 'name', title: f.path }, s.name),
@@ -1671,7 +1702,7 @@
 
     const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '얼마나 비슷한 것까지' }, [['same', '거의 똑같은 것만'], ['near', '비슷한 것까지']].map(([v, l]) =>
       h('button', { 'aria-pressed': String(P.level === v), 'data-level': v, onclick: () => setPhotoLevel(v) }, l)));
-    const out = [h('div', { class: 'leadrow' }, h('p', { class: 'lead' }, '똑같은 파일은 아니지만 거의 같아 보이는 사진이에요. 눈으로 보고 남길 사진을 정하세요. 두 번 누르면 크게 볼 수 있어요.'), h('div', { class: 'actions-row' }, seg))];
+    const out = [h('div', { class: 'leadrow' }, h('p', { class: 'lead' }, '똑같은 파일은 아니지만 거의 같아 보이는 사진이에요. 두 번 누르면 크게 보이고, Shift를 누른 채 누르면 그 사이가 한꺼번에 선택돼요.'), h('div', { class: 'actions-row' }, seg))];
     const frames = P.frames > 0 && h('p', { class: 'foot num' }, `서른 장 넘게 이어지는 그림 ${nf.format(P.frames)}장은 영상 프레임 같은 연속 이미지로 보여서 뺐어요.`);
     if (!P.groups.length) {
       return [...out, emptyState('done', '비슷한 사진이 없어요', P.level === 'same' ? '"비슷한 것까지"를 누르면 조금 더 다른 사진도 찾아봐요.' : `사진 ${nf.format(P.looked)}장을 비교했어요.`), frames];
@@ -1689,7 +1720,7 @@
               : picked.length ? `${nf.format(picked.length)}장 · ${fmt(picked.reduce((n, f) => n + f.size, 0))} 선택됨`
                 : rest.length && inRepo ? `작업 폴더 밖 ${nf.format(rest.length)}장을 지우면 ${saves} 절약` : `한 장만 남기면 ${saves} 절약`)),
           // 버튼이 없는 까닭을 버튼 자리에서 바로 알 수 있게 한다
-          !rest.length ? h('span', { class: 'save', title: '저장소 작업 폴더의 파일은 실수로 지우지 않도록 한꺼번에 고르지 않아요. 지우려면 사진을 하나씩 눌러 주세요.' }, '작업 폴더 사진 · 하나씩 골라 주세요')
+          !rest.length ? h('span', { class: 'save', title: '저장소 작업 폴더의 파일은 실수로 지우지 않도록 자동으로 고르지 않아요. 지우려면 사진을 직접 눌러 주세요. Shift를 누른 채 누르면 그 사이가 함께 선택돼요.' }, '작업 폴더 사진 · 직접 골라 주세요')
             : h('button', { class: 'btn small', onclick: () => {
             for (const f of g.files) toggle(f.path, f.size, !done && f.path !== g.keep && !f.repo);
             render();
