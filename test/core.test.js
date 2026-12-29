@@ -590,6 +590,7 @@ test('파일 속 대표 이미지: 피그마 · 한글 문서 등에서 그림�
     'a.fig': [E.zip({ 'canvas.fig': other, 'thumbnail.png': big, 'images/x': jpg }), big], 'b.FIG': [E.zip({ 'thumbnail.png': small }, true), small],
     'a.sketch': [E.zip({ 'document.json': other, 'previews/preview.png': big }, true), big], 'a.xd': [E.zip({ 'thumbnail.png': small, 'preview.png': big }), big],
     'a.procreate': [E.zip({ 'QuickLook/Thumbnail.png': big }), big], 'a.kra': [E.zip({ 'preview.png': small, 'mergedimage.png': big }, true), big],
+    'a.ods': [E.zip({ 'content.xml': other, 'Thumbnails/thumbnail.png': small }), small], 'a.odp': [E.zip({ 'Thumbnails/thumbnail.png': big }, true), big],
     'a.ora': [E.zip({ 'Thumbnails/thumbnail.png': small }), small], 'a.hwpx': [E.zip({ 'Preview/PrvText.txt': other, 'Preview/PrvImage.png': big }), big],
     'a.3mf': [E.zip({ 'Metadata/plate_1.png': big }), big], 'a.mogrt': [E.zip({ 'thumb.png': big }), big],
     'a.cbz': [E.zip({ '10.png': small, '__MACOSX/._1.png': other, '2.png': big }), big],

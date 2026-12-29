@@ -357,6 +357,7 @@ const HOW = {
   procreate: fromZip(/^QuickLook\/(Thumbnail|Preview)\.(png|jpe?g)$/i),
   kra: fromZip(/^mergedimage\.png$/, /^preview\.png$/),
   ora: fromZip(/^mergedimage\.png$/, /^Thumbnails\/thumbnail\.png$/),
+  ods: fromZip(/^Thumbnails\/thumbnail\.png$/), odp: fromZip(/^Thumbnails\/thumbnail\.png$/), // odt는 맥이 더 선명하게 그린다
   hwpx: fromZip(/^Preview\/PrvImage\.(png|gif|bmp|jpe?g)$/i),
   '3mf': fromZip(/(^|\/)(thumbnail|plate_1|top_1)\.(png|jpe?g)$/i),
   mogrt: fromZip(/^thumb\.(png|jpe?g)$/i),
