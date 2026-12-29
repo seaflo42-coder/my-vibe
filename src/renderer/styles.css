@@ -661,3 +661,44 @@ button.twist:hover { background: var(--lift-strong); color: var(--label); }
 @container (max-width: 860px) { .row .keep .extra { display: none; } }
 @container (max-width: 620px) { .row .kind, .row.head .sh.kind { display: none; } }
 @container (max-width: 470px) { .row .date, .row.head .sh.date { display: none; } }
+
+/* ---------- 전체 지도 ---------- */
+.treemap.big { height: 268px; margin-bottom: 24px; }
+.treemap.big .tm { padding: 1.5px; }
+.treemap.big div.tm { cursor: default; }
+.treemap.big div.tm:hover .tm-in { filter: none; }
+.treemap.big div.tm:active .tm-in { transform: none; }
+.tm.none .tm-t, .tm.none .tm-v { display: none; }
+.treemap.big .tm.none .tm-in { border-radius: 6px; padding: 0; }
+.treemap.big .tm.xs .tm-in { border-radius: 8px; }
+.mrow { min-height: 62px; }
+.mrow > *:not(.mhit) { position: relative; pointer-events: none; }
+.mrow .macts { pointer-events: auto; }
+/* 줄 전체가 "안으로 들어가기" 버튼이고, 오른쪽 작은 버튼들은 그 위에 놓인다 */
+.mhit { position: absolute; inset: 0; border: 0; border-radius: 18px; background: none; }
+.mrow.into:hover { background: var(--lift); }
+.mrow.into:has(.mhit:active) { background: var(--lift-strong); }
+.mrow .t { min-width: 0; }
+.mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mrow .d { white-space: nowrap; }
+.mrow > .thumb { width: 36px; height: 36px; }
+.macts { display: flex; justify-content: flex-end; gap: 2px; width: 96px; flex: none; opacity: 0; transition: opacity .2s var(--ease); }
+.mrow:hover .macts, .mrow:focus-within .macts { opacity: 1; }
+.mbar { width: 120px; height: 6px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; flex: none; }
+.mbar i { display: block; width: 100%; height: 100%; border-radius: 99px; background: var(--accent); transform-origin: left; }
+.mrow .v.two { min-width: 76px; }
+span.chev { width: 16px; flex: none; }
+.gchip { flex: none; font: var(--t-micro); padding: 2px 7px; border-radius: 6px; background: var(--lift); color: var(--label2); }
+.gchip.up { color: #ffc266; background: rgba(255,159,10,.16); }
+.cell .v.two b.gup { color: #ffc266; }
+.more.in { padding: 8px 0 6px; }
+.caption .side .fbtn { height: 28px; }
+#spots { align-items: center; }
+#cmdbar .crumbs { flex: 1; }
+#cmdbar .ibtn:disabled { opacity: .36; background: none; box-shadow: none; }
+.mrow .d.wrap { white-space: normal; }
+.maplink { margin-top: 2px; }
+.maplink::before { content: ""; position: absolute; top: 0; left: 17px; right: 17px; height: 1px; background: var(--separator); }
+#mapProg { padding: 0 12px 14px; }
+.cmdrow.pick .ibtn { flex: none; }
+@media (max-width: 1000px) { .mbar { width: 72px; } }

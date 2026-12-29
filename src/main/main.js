@@ -222,6 +222,7 @@ async function moveToTrash(paths, onProgress) {
       failed.push({ path: b.path, reason: `휴지통으로 옮기지 못했어요 (${hint})` });
     }
   }
+  diskMap.moved(trashed.map((p) => ({ path: p, size: (lastScan.known.get(p) || {}).size || 0 })));
   return { trashed, failed, needsPermission };
 }
 
@@ -401,7 +402,7 @@ ipcMain.handle('folder:examine', async (_e, paths) => {
 });
 
 ipcMain.handle('files:reveal', (_e, p) => {
-  if (typeof p === 'string' && (folderSeen.has(p) || peekSeen.has(p) || lastScan.known.has(p) || lastApps.has(p) || lastLeftovers.has(p))) shell.showItemInFolder(p);
+  if (typeof p === 'string' && (folderSeen.has(p) || peekSeen.has(p) || lastScan.known.has(p) || lastApps.has(p) || lastLeftovers.has(p) || diskMap.has(p))) shell.showItemInFolder(p);
   return true;
 });
 
@@ -421,7 +422,7 @@ function innerUrl({ mime, data }, px) {
 }
 // 파일의 실제 모습: 사진·문서는 미리보기 그림, 그 밖에는 맥이 쓰는 파일 아이콘
 ipcMain.handle('files:thumb', async (_e, p, size) => {
-  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p) || faceSeen.has(p))) return null;
+  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p) || faceSeen.has(p) || diskMap.has(p))) return null;
   const px = Math.min(1280, Math.max(32, Number(size) || 72)); // 갤러리와 크게 보기에서는 더 크게
   const inner = await embeddedImage(p); // 피그마 · 한글 문서처럼 맥이 그리지 못하는 종류는 파일 속 대표 이미지로
   if (inner) { const u = innerUrl(inner, px); if (u) return u; }
@@ -460,7 +461,7 @@ async function innerFile(p) {
   return file;
 }
 app.on('will-quit', () => { if (lookDir) try { fs.rmSync(lookDir, { recursive: true, force: true }); } catch { /* 임시 폴더라 맥이 나중에 치운다 */ } });
-const maySee = (p) => typeof p === 'string' && (lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p));
+const maySee = (p) => typeof p === 'string' && (lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p) || diskMap.has(p));
 /** 폴더 안에 든 그림 몇 장. 화면에 나온 폴더만 살펴본다 */
 ipcMain.handle('folder:faces', async (_e, dir) => {
   if (!maySee(dir)) return [];
@@ -507,11 +508,12 @@ const EMPTY_REASONS = {
 ipcMain.handle('trash:empty', async () => {
   if (!IS_MAC) return { ok: false, why: 'unsupported', reason: '맥에서만 쓸 수 있어요' };
   const finder = await askFinderToEmptyTrash();
-  if (finder.ok) { if (win) win.focus(); return { ok: true, via: 'finder' }; }
+  if (finder.ok) { if (win) win.focus(); diskMap.emptied(); return { ok: true, via: 'finder' }; }
   if (win) win.focus();
   if (finder.why === 'cancelled') return { ok: false, why: 'cancelled', reason: 'Finder에서 취소했어요.' };
   // Finder를 쓸 수 없으면 휴지통 폴더를 직접 비운다 (전체 디스크 접근 권한이 있을 때만 가능)
   const direct = await emptyTrashDir(HOME);
+  if (direct.ok) diskMap.emptied();
   if (direct.ok) return { ok: true, via: 'direct', removed: direct.removed, failed: direct.failed };
   return { ok: false, why: finder.why, reason: EMPTY_REASONS[finder.why] || EMPTY_REASONS.unknown };
 });
@@ -985,6 +987,14 @@ ipcMain.handle('apps:trashLeftovers', async (_e, paths) => {
   for (const p of res.trashed) { freed += lastLeftovers.get(p).size; lastLeftovers.delete(p); }
   return { trashed: res.trashed, failed: res.failed, freed, needsPermission: res.needsPermission };
 });
+
+// ---------- 맥 전체 지도 ----------
+/** 앱 식별자 → 앱 이름. 폴더 이름(com.kakao.KakaoTalkMac)을 앱 이름으로 바꿔 보여주는 데 쓴다 */
+async function appNames() {
+  const infos = await mapLimit(await apps.findAppBundles(APP_DIRS()), 12, readAppInfo);
+  return new Map(infos.filter((x) => x.id).map((x) => [x.id, x.name]));
+}
+const diskMap = require('./map')({ ipcMain, send, HOME, DATA_DIR, run, listApps: appNames });
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
 

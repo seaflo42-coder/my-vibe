@@ -37,42 +37,44 @@ const FOLDER = { 데스크탑: 'Desktop', 문서: 'Documents', 다운로드: 'Do
 /** 서로 독립된 묶음. 앱을 따로 띄워 나란히 돌린다 */
 const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find', 'look', 'video'];
 
+/** 화면에 깨진 글자가 없고, 버튼이 잘리거나 밖으로 나가지 않았는지 */
+const soundOn = (page) => async (what) => {
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const m = /\[object[^\]]*\]|undefined|NaN|\b(null|false|true)\b/.exec(document.body.innerText);
+    if (m) out.push(`깨진 글자 "${m[0]}"`);
+    const win = document.querySelector('.window').getBoundingClientRect();
+    const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .toolbar .search, .sheet .search, .sheet .ibtn, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
+    for (const [b, r] of boxes) {
+      const own = b.closest('.sheet'); const box = own ? own.getBoundingClientRect() : win; // 폴더 화면은 그 화면을 기준으로 본다
+      if (r.right > box.right - 8 || r.left < box.left) out.push(`창 밖으로 나간 버튼: ${b.innerText}`);
+      if (r.height > 48) out.push(`두 줄로 접힌 버튼: ${b.innerText}`);
+      if (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1) out.push(`글자가 잘린 버튼: ${b.innerText}`);
+    }
+    // 화면이 옆으로 밀려 왼쪽이 잘리지 않아야 한다 (스스로 넘길 수 있는 줄은 빼고)
+    for (const e of document.querySelectorAll('.window, .window *')) if (e.scrollLeft > 0 && getComputedStyle(e).overflowX === 'hidden') out.push(`옆으로 밀려 잘린 화면: ${e.className} ${e.scrollLeft}px`);
+    // 위에 붙어 있는 제목 위로 지나간 항목이 비치지 않아야 한다
+    for (const e of document.querySelectorAll('.tp-top, .tl-head')) { const gap = e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top; if (gap > 1) out.push(`제목 위에 틈: ${e.className} ${gap}px`); }
+    // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
+    for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
+    const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
+    if (note && foot) out.push('알림이 폴더 화면의 버튼을 가림');
+    for (const row of document.querySelectorAll('.cmdrow, .gacts')) {
+      const k = [...row.children].filter((c) => c.offsetParent && c.getBoundingClientRect().width > 0).map((c) => c.getBoundingClientRect());
+      for (let i = 1; i < k.length; i++) if (k[i].left < k[i - 1].right - 1 && k[i].top < k[i - 1].bottom - 1) out.push(`겹친 버튼: ${row.className} ${i}`);
+    }
+    return out;
+  });
+  assert.deepStrictEqual(bad, [], what);
+};
+
 async function checkTabs({ page, home, shot, settle, only }) {
   page.setDefaultTimeout(15000);
   const text = (sel) => page.locator(sel).innerText();
   const label = async (id) => (await text(`[data-menu="${id}"]`)).trim();
   const goTab = async (name) => { await page.click(`.nav-item:has-text("${name}")`); await page.waitForSelector('#cmdbar [data-menu="sort"]'); };
   const where = () => text('.nav-item[aria-current="page"]');
-  /** 화면에 깨진 글자가 없고, 버튼이 잘리거나 밖으로 나가지 않았는지 */
-  const sound = async (what) => {
-    const bad = await page.evaluate(() => {
-      const out = [];
-      const m = /\[object[^\]]*\]|undefined|NaN|\b(null|false|true)\b/.exec(document.body.innerText);
-      if (m) out.push(`깨진 글자 "${m[0]}"`);
-      const win = document.querySelector('.window').getBoundingClientRect();
-      const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .toolbar .search, .sheet .search, .sheet .ibtn, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
-      for (const [b, r] of boxes) {
-        const own = b.closest('.sheet'); const box = own ? own.getBoundingClientRect() : win; // 폴더 화면은 그 화면을 기준으로 본다
-        if (r.right > box.right - 8 || r.left < box.left) out.push(`창 밖으로 나간 버튼: ${b.innerText}`);
-        if (r.height > 48) out.push(`두 줄로 접힌 버튼: ${b.innerText}`);
-        if (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1) out.push(`글자가 잘린 버튼: ${b.innerText}`);
-      }
-      // 화면이 옆으로 밀려 왼쪽이 잘리지 않아야 한다 (스스로 넘길 수 있는 줄은 빼고)
-      for (const e of document.querySelectorAll('.window, .window *')) if (e.scrollLeft > 0 && getComputedStyle(e).overflowX === 'hidden') out.push(`옆으로 밀려 잘린 화면: ${e.className} ${e.scrollLeft}px`);
-      // 위에 붙어 있는 제목 위로 지나간 항목이 비치지 않아야 한다
-      for (const e of document.querySelectorAll('.tp-top, .tl-head')) { const gap = e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top; if (gap > 1) out.push(`제목 위에 틈: ${e.className} ${gap}px`); }
-      // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
-      for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
-      const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
-      if (note && foot) out.push('알림이 폴더 화면의 버튼을 가림');
-      for (const row of document.querySelectorAll('.cmdrow, .gacts')) {
-        const k = [...row.children].filter((c) => c.offsetParent && c.getBoundingClientRect().width > 0).map((c) => c.getBoundingClientRect());
-        for (let i = 1; i < k.length; i++) if (k[i].left < k[i - 1].right - 1 && k[i].top < k[i - 1].bottom - 1) out.push(`겹친 버튼: ${row.className} ${i}`);
-      }
-      return out;
-    });
-    assert.deepStrictEqual(bad, [], what);
-  };
+  const sound = soundOn(page);
   const openMenu = async (id) => { await page.click(`[data-menu="${id}"]`); await page.waitForSelector('.menu'); return (await page.locator('.menu .mlabel').allInnerTexts()).map((x) => x.trim()); };
   const choose = async (id, name) => {
     await openMenu(id);
@@ -1031,4 +1033,4 @@ async function checkTabs({ page, home, shot, settle, only }) {
   }
 }
 
-module.exports = { checkTabs, TAB_PARTS };
+module.exports = { checkTabs, soundOn, TAB_PARTS };

@@ -822,3 +822,84 @@ test('폴더 그림: 알아보기 쉬운 파일부터, 숨김과 바로가기는
   assert.deepStrictEqual(await rel(path.join(root, '없는 폴더')), []);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('맥 전체 지도: 실제로 차지하는 크기를 종류별로 나누고, 두 번 세지 않는다', async () => {
+  const { measure } = require('../src/core/disk');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mac-'))); const home = path.join(base, 'Users/me');
+  const put = (p, mb) => { const f = path.join(base, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, require('crypto').randomBytes(mb * MB)); return f; };
+  const clip = put('Users/me/Movies/여행/영상.mov', 6); put('Users/me/Movies/여행/메모.txt', 1); put('Users/me/Documents/a.pdf', 2);
+  fs.linkSync(clip, path.join(home, 'Documents/같은 파일.mov')); // 다른 조각에 있는 같은 파일
+  fs.symlinkSync(path.join(home, 'Movies'), path.join(home, '바로가기'));
+  put('Users/me/Pictures/사진 보관함.photoslibrary/originals/1.heic', 5); put('Users/me/Pictures/그림.png', 1);
+  put('Users/me/Library/Containers/com.kakao.KakaoTalkMac/Data/chat.db', 5); put('Users/me/Library/Containers/com.docker.docker/disk.raw', 7);
+  put('Users/me/Library/Developer/Xcode/DerivedData/x', 5); put('Users/me/Library/Mobile Documents/com~apple~CloudDocs/클라우드.zip', 5);
+  put('Users/me/.cargo/registry/x', 2); put('Users/me/.secret/x', 5); put('Users/me/.Trash/버림.zip', 5);
+  put('Applications/큰 앱.app/Contents/MacOS/x', 6); put('Applications/Utilities/작은 앱.app/Contents/x', 1);
+  put('Library/Audio/loops.caf', 5); put('opt/homebrew/Cellar/x', 5); put('Users/other/files.bin', 5);
+  const o = { home, base, keep: 4 * MB, workers: 3 };
+  const r = await measure(o);
+  const kind = (k) => r.kinds.find((x) => x.n === k); const mb = (x) => Math.round(x.s / MB);
+  assert.deepStrictEqual(Object.fromEntries(r.kinds.map((x) => [x.n, mb(x)])), { files: 10, photos: 5, apps: 7, appdata: 10, cloud: 5, dev: 19, hidden: 5, trash: 5, others: 5 });
+  assert.strictEqual(r.bytes, r.kinds.reduce((n, x) => n + x.s, 0), '나눈 것을 더하면 전체와 같다');
+  const sum = (x) => (x.k || []).reduce((n, c) => n + c.s, 0) + (x.r ? x.r[1] : 0);
+  const walk = (x) => { if (x.d && !x.p && (x.k || x.r)) assert.strictEqual(sum(x), x.s, `${x.n}: 안에 든 것을 더하면 그 폴더와 같다`); (x.k || []).forEach(walk); };
+  r.kinds.forEach(walk);
+  assert.deepStrictEqual(kind('files').k[0].at, path.join(home, r.kinds.find((x) => x.n === 'files').k[0].n));
+  assert.strictEqual(kind('photos').k[0].at, path.join(home, 'Pictures/사진 보관함.photoslibrary'));
+  assert.ok(kind('photos').k[0].p && !kind('photos').k[0].k, '보관함 안은 열지 않는다');
+  assert.ok(kind('apps').k[0].p, '앱은 하나로');
+  const lib = kind('appdata').k; assert.deepStrictEqual(lib.map((x) => x.at.slice(base.length)).sort(), ['/Library', '/Users/me/Library/Containers']);
+  assert.strictEqual(lib.find((x) => x.n === 'Containers').k[0].at, path.join(home, 'Library/Containers/com.kakao.KakaoTalkMac'));
+  // 권한이 없으면 다른 앱의 자료는 열지 않고, 어디를 못 봤는지 알린다
+  const shut = await measure({ ...o, full: false });
+  assert.deepStrictEqual(shut.locked.map((p) => path.basename(p)), ['Containers']);
+  assert.strictEqual(mb(shut.kinds.find((x) => x.n === 'dev')), 12);
+  // 취소
+  const stop = new AbortController(); stop.abort();
+  assert.strictEqual(await measure({ ...o, signal: stop.signal }), null);
+  // 답이 없는 폴더는 그 폴더만 포기하고 나머지는 끝까지 잰다 (읽기를 멈춰 세우는 파이프로 흉내 낼 수 없어, 기다리는 시간을 0으로 둔다)
+  const late = await measure({ ...o, patience: -1 });
+  assert.ok(late.kinds.length > 0 && late.stuck.length >= 0);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('맥 전체 지도: 맥이 따로 쓰는 공간을 읽고, 폴더에 쉬운 이름을 붙인다', () => {
+  const { parseVolumes } = require('../src/core/volumes'); const { describe, appName } = require('../src/core/describe');
+  const info = '<?xml version="1.0"?><plist version="1.0"><dict><key>APFSContainerReference</key><string>disk3</string><key>DeviceIdentifier</key><string>disk3s5</string><key>Bootable</key><true/></dict></plist>';
+  const vol = (id, name, role, size) => `<dict><key>CapacityInUse</key><integer>${size}</integer><key>CapacityQuota</key><integer>0</integer><key>DeviceIdentifier</key><string>${id}</string><key>Encryption</key><false/><key>Name</key><string>${name}</string><key>Roles</key>${role ? `<array><string>${role}</string></array>` : '<array/>'}</dict>`;
+  const list = `<plist version="1.0"><dict><key>Containers</key><array><dict><key>ContainerReference</key><string>disk9</string><key>Volumes</key><array>${vol('disk9s1', 'Backup', 'Data', 5)}</array></dict><dict><key>ContainerReference</key><string>disk3</string><key>Volumes</key><array>${vol('disk3s1', 'Macintosh HD', 'System', 11e9)}${vol('disk3s5', 'Data', 'Data', 800e9)}${vol('disk3s6', 'VM', 'VM', 8e9)}${vol('disk3s7', '작업 &amp; 자료', '', 3e9)}</array></dict></array></dict></plist>`;
+  assert.deepStrictEqual(parseVolumes(info, list).map((v) => [v.n, v.t, v.s]), [['macos', 'macOS', 11e9], ['vm', '메모리 대신 쓰는 공간', 8e9], ['vol-disk3s7', '다른 볼륨 (작업 & 자료)', 3e9]]);
+  assert.deepStrictEqual(parseVolumes('', ''), []);
+  const names = new Map([['com.kakao.KakaoTalkMac', '카카오톡'], ['ru.keepcoder.Telegram', 'Telegram']]);
+  assert.strictEqual(appName('6N38VWS5BX.ru.keepcoder.Telegram', names), 'Telegram');
+  assert.strictEqual(appName('com.kakao.KakaoTalkMac.ShareExtension', names), '카카오톡의 부속 자료');
+  assert.strictEqual(appName('com.unknown.App', names), null);
+  const kinds = describe([{ n: 'appdata', k: [{ n: 'Containers', at: '/Users/me/Library/Containers', k: [{ n: 'com.kakao.KakaoTalkMac', at: '/Users/me/Library/Containers/com.kakao.KakaoTalkMac', d: 1 }] }] }, { n: 'dev', k: [{ n: 'Xcode', at: '/Users/me/Library/Developer/Xcode', k: [{ n: 'DerivedData', d: 1 }] }] }], { home: '/Users/me', names });
+  assert.strictEqual(kinds[0].k[0].t, '앱마다 따로 두는 자료'); assert.strictEqual(kinds[0].k[0].k[0].t, '카카오톡'); assert.strictEqual(kinds[1].k[0].k[0].t, 'Xcode 빌드 결과');
+});
+
+test('늘어난 곳: 폴더 크기를 적어 두었다가, 늘어난 까닭이 되는 곳까지 짚어 준다', () => {
+  const g = require('../src/core/growth'); const tree = require('../src/renderer/maptree');
+  const G = 1e9; const dayMs = 864e5; const now = new Date('2026-05-20T12:00:00').getTime();
+  const build = (chat, dl, movie) => {
+    const kakao = { n: 'com.kakao', d: 1, s: chat, c: 5, at: '/h/Library/Containers/com.kakao' }; const box = { n: 'Containers', d: 1, s: chat + 2 * G, c: 9, at: '/h/Library/Containers', k: [kakao] };
+    const down = { n: 'Downloads', d: 1, s: dl + movie, c: 4, at: '/h/Downloads', k: [...(movie ? [{ n: '새 영상.mov', s: movie, c: 1 }] : []), { n: '자료', d: 1, s: dl, c: 3, r: [3, dl] }] };
+    return { at: now, used: chat + 2 * G + dl + movie, full: true, kinds: [{ n: 'appdata', d: 1, s: box.s, c: 9, k: [box] }, { n: 'files', d: 1, s: down.s, c: 4, k: [down] }] };
+  };
+  const before = { ...g.snapshot(build(5 * G, 3 * G, 0)), at: now - 7 * dayMs }; const map = build(9 * G, 3.05 * G, 2 * G);
+  const c = g.compare(map, before);
+  assert.deepStrictEqual(c.spots.map((s) => [s.path, Math.round(s.g / 1e8), s.fresh]), [['/h/Library/Containers/com.kakao', 40, false], ['/h/Downloads/새 영상.mov', 20, true]]);
+  assert.deepStrictEqual(c.spots[0].trail, ['appdata', '/h/Library/Containers', '/h/Library/Containers/com.kakao']);
+  assert.strictEqual(Math.round(c.marks['#appdata'] / G), 4); assert.strictEqual(Math.round(c.marks['/h/Downloads/자료'] / 1e6), 50);
+  assert.deepStrictEqual(g.compare(map, { ...g.snapshot(map), at: now - dayMs }).spots, [], '그대로면 늘어난 곳이 없다');
+  // 기록 솎기와, 처음에 견줄 날짜 고르기
+  const many = Array.from({ length: 60 }, (_, i) => ({ at: now - i * dayMs * 2, used: i, sizes: {} })); const left = g.thin(many, now);
+  assert.ok(left.length < 22 && left.length > 12, `남은 기록 ${left.length}개`); assert.strictEqual(left[0].at, now);
+  assert.strictEqual(g.pick(many, now).at, now - 6 * dayMs); assert.strictEqual(g.pick([{ at: now - 3600e3 }, { at: now - 7200e3 }], now).at, now - 7200e3); assert.strictEqual(g.pick([], now), null);
+  // 지운 것을 지도에서 빼면 어버이 폴더들도 함께 준다
+  const cut = tree.drop(map.kinds, [{ path: '/h/Downloads/새 영상.mov', size: 1 }, { path: '/h/Downloads/자료/작은 것.txt', size: 1e6 }, { path: '/other/x', size: 5 }]);
+  assert.strictEqual(cut.s, 2 * G + 1e6); const files = map.kinds[1];
+  assert.strictEqual(files.s, 3.05 * G - 1e6); assert.strictEqual(files.k[0].s, files.s); assert.deepStrictEqual(files.k[0].k.map((x) => x.n), ['자료']); assert.strictEqual(files.k[0].k[0].r[0], 2);
+  assert.ok(tree.find(map.kinds, '/h/Library/Containers/com.kakao').exact); assert.ok(!tree.find(map.kinds, '/h/Library/Containers/com.kakao/x').exact); assert.strictEqual(tree.find(map.kinds, '/nope'), null);
+  assert.deepStrictEqual(tree.follow(map.kinds, ['files', '/h/Downloads', '자료']).map((x) => x.path), [null, '/h/Downloads', '/h/Downloads/자료']);
+});

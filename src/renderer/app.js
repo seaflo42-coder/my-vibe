@@ -550,7 +550,7 @@
     $('main').scrollTop = 0;
   }
   function renderSide() {
-    const items = [['home', '저장공간', 'disk'], ['dups', '중복 파일', 'copy'], ['reco', '정리 추천', 'spark'], ['photos', '사진', 'image'], ['types', '파일 종류', 'types'], ['apps', '앱', 'apps'], ['opt', '최적화', 'gauge']];
+    const items = [['home', '저장공간', 'disk'], ['map', '전체 지도', 'map'], ['dups', '중복 파일', 'copy'], ['reco', '정리 추천', 'spark'], ['photos', '사진', 'image'], ['types', '파일 종류', 'types'], ['apps', '앱', 'apps'], ['opt', '최적화', 'gauge']];
     $('nav').replaceChildren(...items.map(([id, label, ic]) =>
       h('button', { class: 'nav-item', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
         icon(ic), h('span', { class: 'label' }, label))));
@@ -573,6 +573,8 @@
       kids.push(h('h1', {}, '저장공간'), h('span', { class: 'grow' }), stepper());
       if (S.scanning) kids.push(h('button', { class: 'btn', onclick: cancelScan }, icon('stop'), '검사 중단'));
       else if (r) kids.push(h('button', { class: 'btn', id: 'scanBtn', onclick: startScan }, icon('again'), '다시 검사'));
+    } else if (S.view === 'map') {
+      kids.push(...MAP.toolbar().filter(Boolean));
     } else if (S.view === 'types') {
       kids.push(h('h1', {}, '파일 종류'));
       if (r && S.result.types) {
@@ -714,7 +716,12 @@
           h('span', {}, h('i'), `사용 가능 ${fmt(p.free)}`)),
         // 정리할 수 있는 부분만 따로 크게 펼쳐 보여준다
         storageMap()),
-      extra);
+      extra,
+      // 정리할 수 있는 것 말고, 나머지는 무엇이 차지하는지 보러 가는 길
+      h('button', { class: 'cell tiled maplink', id: 'toMap', onclick: () => go('map') },
+        h('span', { class: 'tile ghost' }, icon('map')),
+        h('div', { class: 'text' }, h('div', { class: 't' }, '전체 지도 보기'), h('div', { class: 'd num' }, `사용 중인 ${fmt(Math.max(0, d.total - d.free))}를 무엇이 차지하는지, 앱과 숨은 폴더까지 보여드려요`)),
+        icon('chev', 'chev')));
   }
   function navCell(x) {
     return h('button', { class: 'cell tiled', onclick: x.run },
@@ -1823,6 +1830,8 @@
       const cur = sortOf(v);
       rows = [h('div', { class: 'cmdrow' }, sortMenu(SORTS, (x) => x[0] === cur.key && x[1] === cur.dir, (x) => putSort(x[0], x[1])), filterRow(v, ['date', 'size', 'place'])),
         pickRow([pickBtn('p-all', '모두 선택', { off: !typeExts().length || !T.total, title: '고른 확장자의 파일을 화면에 다 보이지 않아도 모두 골라요', run: () => selectAllTyped() })])];
+    } else if (v === 'map') {
+      rows = MAP.cmd();
     } else if (v === 'apps' && A.apps) {
       const unused = A.apps.filter((a) => a.unused).length;
       rows = [h('div', { class: 'cmdrow' }, sortMenu(APP_SORTS, (x) => x[0] === A.sort, (x) => { A.sort = x[0]; try { localStorage.setItem('appSort', A.sort); } catch { /* 저장 못 해도 괜찮음 */ } renderMain(); }),
@@ -2057,8 +2066,8 @@
     if (!secs.length) return [kind === 'reco' && SEEK.reco.busy ? seekingState() : noMatch(kind)];
     return S.mode === 'columns' ? viewColumns(secs, kind) : S.mode === 'gallery' ? viewGallery(secs, kind) : viewList(secs, kind);
   }
-  const browsing = () => (S.view === 'apps' && !!A.apps) || ((S.view === 'dups' || S.view === 'reco' || S.view === 'types' || (S.view === 'photos' && P.state === 'done' && P.groups.length > 0)) && !!S.result && !S.scanning);
-  const oneView = () => S.view === 'types' || S.view === 'photos' || S.view === 'apps'; // 보기가 한 가지뿐인 탭 (검색은 쓸 수 있다)
+  const browsing = () => (S.view === 'apps' && !!A.apps) || (S.view === 'map' && MAP.ready()) || ((S.view === 'dups' || S.view === 'reco' || S.view === 'types' || (S.view === 'photos' && P.state === 'done' && P.groups.length > 0)) && !!S.result && !S.scanning);
+  const oneView = () => S.view === 'types' || S.view === 'photos' || S.view === 'apps' || S.view === 'map'; // 보기가 한 가지뿐인 탭 (검색은 쓸 수 있다)
 
   // ---------- 검색 · 보기 방식 ----------
   function setQuery(v) {
@@ -2806,7 +2815,7 @@
     const scrolls = {};
     for (const el of main.querySelectorAll('[data-scroll]')) scrolls[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
     NAV = null;
-    const kids = S.view === 'home' ? viewHome() : S.view === 'opt' ? viewOptimize() : S.view === 'apps' ? viewApps() : S.view === 'types' ? viewTypes() : S.view === 'photos' ? viewPhotos() : viewBrowse(S.view);
+    const kids = S.view === 'home' ? viewHome() : S.view === 'map' ? MAP.view() : S.view === 'opt' ? viewOptimize() : S.view === 'apps' ? viewApps() : S.view === 'types' ? viewTypes() : S.view === 'photos' ? viewPhotos() : viewBrowse(S.view);
     watchOptimize();
     // 계층 · 갤러리 보기와 파일 종류 탭은 칸마다 따로 스크롤한다
     const fill = (browsing() && !oneView() && S.mode !== 'list' && !!NAV) || (S.view === 'types' && !!T.panes); // 계층 · 갤러리는 칸마다 따로 스크롤한다
@@ -2835,6 +2844,13 @@
     for (const b of document.querySelectorAll('#main .g-trash')) b.disabled = S.busy || b.dataset.n === '0';
   }
   function render() { renderSide(); renderMain(); }
+
+  // ---------- 전체 지도 (map.js) ----------
+  const MAP = window.MAPVIEW({
+    h, icon, fmt, nf, api, S, toast, thumb, iconBtn, sortMenu, menuBtn, pickBtn, squarify, ko, go, renderMain, openFolder, preview, emptyTrash, tilde, words, refreshDisk,
+    matches: (name, label) => window.FILTER.has(window.FILTER.norm(`${name} ${label}`), words()),
+    clearQuery: (all) => { setQuery(''); if (all) openSearch(false); }, top: () => { $('main').scrollTop = 0; },
+  });
 
   // ---------- 시작 ----------
   // 맥에서 사용자가 고른 강조색을 그대로 따른다

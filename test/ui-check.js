@@ -5,6 +5,7 @@
 // 서로 상관없는 부분을 동시에 돌려 시간을 줄인다. 일부만 보려면 UI_PART=clean 또는 UI_PART=sort,stay 처럼 적는다
 //   clean : 검사 → 고르기 → 휴지통, 보기 방식, 검색, 파일 종류
 //   more  : 비슷한 사진, 앱, 최적화, 앱을 껐다 켰을 때
+//   map   : 전체 지도와 늘어난 곳 (test/map.js)
 //   tabs  : 모든 탭의 정렬 · 필터 · 버튼 자리 · 지운 뒤 머무는지 (test/tabs.js)
 const fs = require('fs');
 const path = require('path');
@@ -14,6 +15,7 @@ const { _electron: electron } = require('playwright-core');
 const { makeHome, photoSet } = require('./fixture');
 const { lookFiles, clip } = require('./embed');
 const { checkTabs, TAB_PARTS } = require('./tabs');
+const { checkMap, makeRoot } = require('./map');
 
 async function run(part) {
   const shots = process.argv[2];
@@ -62,6 +64,7 @@ async function run(part) {
     const t = new Date(Date.now() - 400 * 86400000);
     for (const p of ['제품/컵/white_mug_front.png', '제품/컵/plate.png', '제품/set-MUG-04.zip', '안내.txt', `제품/${'머그컵 시안.psd'.normalize('NFD')}`, '제품/컵', '제품', '']) fs.utimesSync(path.join(old, p), t, t);
   }
+  const root = part === 'map' ? makeRoot(home) : null;
   // 새 버전 알림 확인용: 내려받기 페이지 대신 답해 주는 가짜 서버
   const feed = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ tag_name: feed.version })); });
   feed.version = 'v99.1.0';
@@ -70,7 +73,7 @@ async function run(part) {
     // MALKKEUM_BIN을 주면 설치 파일과 같은 방식으로 포장된 앱을 띄워 확인한다
     executablePath: process.env.MALKKEUM_BIN || require('electron'),
     args: [...(process.env.MALKKEUM_BIN ? [] : [path.join(__dirname, '..')]), '--no-sandbox', `--user-data-dir=${path.join(home, '.appdata')}`],
-    env: { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, '.local/share'), MALKKEUM_UPDATE_FEED: `http://127.0.0.1:${feed.address().port}/` },
+    env: { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, '.local/share'), MALKKEUM_UPDATE_FEED: `http://127.0.0.1:${feed.address().port}/`, ...(root ? { MALKKEUM_ROOT: root } : null) },
   });
   let app = await launch();
   const errors = [];
@@ -89,8 +92,12 @@ async function run(part) {
     await page.click('#updateBanner .ibtn');
     assert.strictEqual(await page.locator('#updateBanner').count(), 0);
     await shot('1-home');
-    await page.click('#scanBtn');
-    await page.waitForSelector('.summary', { timeout: 60000 });
+    const watch = (p) => { p.on('pageerror', (e) => errors.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); }); };
+    if (part === 'map') app = await checkMap({ launch, first: app, home, settle, watch, shot: async (name, p = page) => { if (shots) await p.screenshot({ path: path.join(shots, name + '.png') }); } });
+    else {
+      await page.click('#scanBtn');
+      await page.waitForSelector('.summary', { timeout: 60000 });
+    }
     if (part === 'clean') {
     await settle(900);
     await shot('2-result');
@@ -456,10 +463,11 @@ async function run(part) {
     await app.close();
     feed.close();
     fs.rmSync(home, { recursive: true, force: true });
+    if (root) fs.rmSync(root, { recursive: true, force: true });
   }
 }
 // 한 번에 네 개까지만 띄운다 (컴퓨터가 버거우면 기다리는 시간이 넘쳐 엉뚱하게 실패한다)
-const parts = (process.env.UI_PART || 'clean,more,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
+const parts = (process.env.UI_PART || 'clean,more,map,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
 // 한 묶음이 실패해도 나머지는 끝까지 돌려, 무엇이 되고 무엇이 안 되는지 한 번에 알 수 있게 한다
 const failed = [];
 const work = async () => { while (parts.length) { const part = parts.shift(); try { await run(part); } catch (e) { failed.push(part); console.error(`UI 확인 실패 (${part})`, e); } } };
