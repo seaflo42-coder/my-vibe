@@ -341,7 +341,7 @@ input[type="checkbox"]:active { transform: scale(.9); }
 /* ---------- 파일 종류: 왼쪽에서 확장자를 고르고 오른쪽에서 파일을 본다 ---------- */
 .browser.types { display: grid; grid-template-columns: 318px minmax(0, 1fr); }
 .col.typepick { padding: 0 10px 12px; overflow-x: hidden; }
-.tp-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; height: 46px; margin: 0 -10px; padding: 0 10px 0 18px; background: rgba(38,40,48,.97); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-bottom: 1px solid var(--separator); }
+.tp-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; height: 46px; margin: 0 -10px; padding: 0 10px 0 18px; background: rgb(38,40,48); border-bottom: 1px solid var(--separator); }
 .tp-cap { font: var(--t-headline); font-weight: 700; }
 .tp-hint { flex: 1; font: var(--t-caption); color: var(--label2); }
 .tgroup { padding: 14px 0 4px; }
@@ -368,7 +368,7 @@ input[type="checkbox"]:active { transform: scale(.9); }
 .tchip.on .tc-check { background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.35); }
 .tchip.on .tc-text span { color: rgba(255,255,255,.8); }
 .col.typelist { padding: 0 6px 6px; overflow-x: hidden; }
-.tl-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 46px; margin: 0 -6px; padding: 0 18px; background: rgba(38,40,48,.97); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-bottom: 1px solid var(--separator); }
+.tl-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; height: 46px; margin: 0 -6px; padding: 0 18px; background: rgb(38,40,48); border-bottom: 1px solid var(--separator); }
 .tl-title { flex: 1; min-width: 0; font: var(--t-headline); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-sum { font: var(--t-caption); color: var(--label2); white-space: nowrap; }
 .typelist .cat-tools { gap: 6px; }
