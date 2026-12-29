@@ -57,6 +57,8 @@ async function checkTabs({ page, home, shot, settle, only }) {
       }
       // 화면이 옆으로 밀려 왼쪽이 잘리지 않아야 한다 (스스로 넘길 수 있는 줄은 빼고)
       for (const e of document.querySelectorAll('.window, .window *')) if (e.scrollLeft > 0 && getComputedStyle(e).overflowX === 'hidden') out.push(`옆으로 밀려 잘린 화면: ${e.className} ${e.scrollLeft}px`);
+      // 위에 붙어 있는 제목 위로 지나간 항목이 비치지 않아야 한다
+      for (const e of document.querySelectorAll('.tp-top, .tl-head')) { const gap = e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top; if (gap > 1) out.push(`제목 위에 틈: ${e.className} ${gap}px`); }
       // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
       for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
       const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
