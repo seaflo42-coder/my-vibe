@@ -574,6 +574,69 @@ test('비슷한 사진: 속이 사진이 아니거나 열리지 않아 아이콘
   assert.ok(!sim.isStock(icon, undefined));
 });
 
+test('파일 속 대표 이미지: 피그마 · 한글 문서 등에서 그림을 꺼내고, 망가진 파일에서는 조용히 그만둔다', async () => {
+  const { embeddedImage, mimeOf, EXTS } = require('../src/core/embedded');
+  const { TYPE_GROUPS } = require('../src/core/filetypes');
+  const E = require('./embed');
+  const zlib = require('node:zlib');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mk-embed-'));
+  const make = require('./fixture').png;
+  const big = make(200, 150, (x, y) => [x * 255, y * 255, ((x * 7919 + y * 104729) % 1) * 255]);
+  const small = make(12, 9, () => [200, 30, 30]);
+  assert.ok(big.length > 4096 && small.length < 4096);
+  const jpg = Buffer.concat([Buffer.from('ffd8ffe000104a464946000101', 'hex'), require('crypto').randomBytes(900), Buffer.from('ffd9', 'hex')]);
+  const other = Buffer.from('그림이 아님');
+  const files = {
+    'a.fig': [E.zip({ 'canvas.fig': other, 'thumbnail.png': big, 'images/x': jpg }), big], 'b.FIG': [E.zip({ 'thumbnail.png': small }, true), small],
+    'a.sketch': [E.zip({ 'document.json': other, 'previews/preview.png': big }, true), big], 'a.xd': [E.zip({ 'thumbnail.png': small, 'preview.png': big }), big],
+    'a.procreate': [E.zip({ 'QuickLook/Thumbnail.png': big }), big], 'a.kra': [E.zip({ 'preview.png': small, 'mergedimage.png': big }, true), big],
+    'a.ora': [E.zip({ 'Thumbnails/thumbnail.png': small }), small], 'a.hwpx': [E.zip({ 'Preview/PrvText.txt': other, 'Preview/PrvImage.png': big }), big],
+    'a.3mf': [E.zip({ 'Metadata/plate_1.png': big }), big], 'a.mogrt': [E.zip({ 'thumb.png': big }), big],
+    'a.cbz': [E.zip({ '10.png': small, '__MACOSX/._1.png': other, '2.png': big }), big],
+    'a.epub': [E.zip({ 'META-INF/container.xml': Buffer.from('<rootfile full-path="OEBPS/b.opf"/>'), 'OEBPS/b.opf': Buffer.from('<meta name="cover" content="c1"/><item id="c1" href="img/%ED%91%9C%EC%A7%80.png"/>'), 'OEBPS/img/표지.png': big }, true), big],
+    'a.hwp': [E.hwp(big), big], 'b.hwp': [E.hwp(small), small],
+    'a.eps': [E.xmp(Buffer.from('%!PS-Adobe-3.1 EPSF-3.0'), jpg), jpg], 'a.indd': [E.xmp(Buffer.from('0606edf5d81d46e5', 'hex'), jpg, true), jpg],
+    'a.idml': [E.zip({ 'META-INF/metadata.xml': E.xmp(Buffer.from('<x>'), jpg) }, true), jpg], 'a.ai': [E.xmp(Buffer.from('%PDF-1.6'), jpg), null],
+    'a.psb': [E.psb(jpg), jpg], 'a.dwg': [E.dwg(small), small],
+    'a.afdesign': [Buffer.concat([Buffer.from('00ff4b41'), Buffer.alloc(900, 3), big, Buffer.alloc(400)]), big], 'a.af': [Buffer.concat([Buffer.alloc(30), small]), small],
+    // 그림이 없거나 거짓으로 적힌 것
+    'none.fig': [E.zip({ 'canvas.fig': other }), null], 'fake.fig': [E.zip({ 'thumbnail.png': other }), null], 'old.fig': [Buffer.from('fig-kiwi 예전 형식'), null], 'cut.fig': [E.zip({ 'thumbnail.png': big }).subarray(0, 3000), null],
+    'note.txt': [big, null],
+  };
+  for (const [n, [data, want]] of Object.entries(files)) {
+    const p = path.join(dir, n);
+    fs.writeFileSync(p, data);
+    const got = await embeddedImage(p);
+    assert.ok(want ? got && got.data.equals(want) && got.mime === mimeOf(want) : got === null, n);
+  }
+  // 블렌더: 위아래가 바로 선 PNG로 바뀐다
+  fs.writeFileSync(path.join(dir, 'a.blend'), zlib.gzipSync(E.blend(4, 3, (x, y) => [y * 100, 0, 0])));
+  const b = await embeddedImage(path.join(dir, 'a.blend'));
+  assert.strictEqual(b.data.readUInt32BE(16), 4);
+  const rows = zlib.inflateSync(b.data.subarray(41, b.data.length - 16));
+  assert.deepStrictEqual([rows[1], rows[1 + 17], rows[1 + 34]], [0, 100, 200]);
+  fs.writeFileSync(path.join(dir, 'a.svgz'), zlib.gzipSync('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+  assert.strictEqual((await embeddedImage(path.join(dir, 'a.svgz'))).mime, 'image/svg+xml');
+  // 터무니없이 커지는 압축, 제자리를 도는 목록, 아무 내용: 멈추지 않고 null
+  const bomb = E.zip({ 'thumbnail.png': Buffer.alloc(60e6) }, true); bomb.writeUInt32LE(1000, bomb.length - 22 - 46 - 13 + 24);
+  fs.writeFileSync(path.join(dir, 'bomb.fig'), bomb);
+  const loop = E.hwp(big); loop.writeUInt32LE(8, 512 + 8 * 4);
+  fs.writeFileSync(path.join(dir, 'loop.hwp'), loop);
+  const t = Date.now();
+  assert.strictEqual(await embeddedImage(path.join(dir, 'bomb.fig')), null);
+  await embeddedImage(path.join(dir, 'loop.hwp'));
+  for (const e of EXTS) for (const junk of [require('crypto').randomBytes(5000), Buffer.concat([(files[`a.${e}`] || [small])[0].subarray(0, 600), require('crypto').randomBytes(3000)])]) {
+    fs.writeFileSync(path.join(dir, `junk.${e}`), junk);
+    const got = await embeddedImage(path.join(dir, `junk.${e}`));
+    assert.ok(got === null || mimeOf(got.data), e);
+  }
+  assert.strictEqual(await embeddedImage(path.join(dir, '없음.fig')), null);
+  assert.ok(Date.now() - t < 5000);
+  const known = new Set(TYPE_GROUPS.flatMap((g) => g.exts));
+  assert.deepStrictEqual(EXTS.filter((e) => !known.has(e)), [], '미리보기가 되는 확장자는 파일 종류에서도 찾을 수 있다');
+  fs.rmSync(dir, { recursive: true });
+});
+
 test('필터: 크기 · 날짜 · 위치 · 프로젝트 조건', () => {
   const F = require('../src/renderer/filter');
   const home = '/Users/me'; const now = Date.now(); const DAY = 86400000;

@@ -445,7 +445,7 @@ main.fill { overflow: hidden; padding-bottom: 22px; -webkit-mask-image: none; ma
 .detail .dbtns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .empty-detail { place-items: center; height: 100%; color: var(--label2); text-align: center; }
 /* 갤러리 */
-.browser.gallery { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.browser.gallery { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
 .detail.big { grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); gap: 22px; padding: 16px 18px; min-height: 0; align-content: stretch; }
 .detail.big .stage { aspect-ratio: auto; height: 100%; min-height: 0; }
 .detail.big .meta { align-self: center; }

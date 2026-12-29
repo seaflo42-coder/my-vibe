@@ -2448,7 +2448,7 @@
         h('div', { class: 'tl-head' },
           T.exts.size ? h('div', { class: 'tl-title', title: [...T.exts].sort().map((e) => `.${e}`).join(' ') }, [...T.exts].sort().map((e) => `.${e}`).join('  ')) : h('div', { class: 'tl-title' }, '모든 확장자에서 찾기'),
           h('span', { class: 'tl-sum num' }, fresh ? `${nf.format(T.total)}개 · ${fmt(T.totalSize)}` : '찾는 중이에요')),
-        !zoomPx() && sortHead(true));
+        zoomPx() ? '' : sortHead(true));
       const sec = { kind: 'types' };
       const grid = zoomPx() ? h('div', { class: 'pgrid' }) : null;
       if (grid && T.items.length) list.append(grid);

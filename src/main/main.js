@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net } = require('electron');
 const path = require('path');
 const os = require('os');
+const fs = require('fs');
 const fsp = require('fs/promises');
 const { execFile } = require('child_process');
 const { Worker } = require('worker_threads');
@@ -17,6 +18,7 @@ const folder = require('../core/folder');
 const { indexTree, searchIndex } = require('../core/find');
 const store = require('../core/store');
 const similar = require('../core/similar');
+const { embeddedImage } = require('../core/embedded');
 const update = require('../core/update');
 
 let win = null;
@@ -400,10 +402,23 @@ ipcMain.handle('files:reveal', (_e, p) => {
   return true;
 });
 
+/** 파일 속에서 꺼낸 그림을 화면에 맞는 크기로. 그릴 수 없는 그림이면 null */
+function innerUrl({ mime, data }, px) {
+  if (mime === 'image/png' || mime === 'image/jpeg') {
+    const img = nativeImage.createFromBuffer(data);
+    if (img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const k = px / Math.max(width, height);
+    if (k < 1) return img.resize({ width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)), quality: 'best' }).toDataURL();
+  }
+  return data.length < 12e6 ? `data:${mime};base64,${data.toString('base64')}` : null;
+}
 // 파일의 실제 모습: 사진·문서는 미리보기 그림, 그 밖에는 맥이 쓰는 파일 아이콘
 ipcMain.handle('files:thumb', async (_e, p, size) => {
   if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p))) return null;
   const px = Math.min(1280, Math.max(32, Number(size) || 72)); // 갤러리와 크게 보기에서는 더 크게
+  const inner = await embeddedImage(p); // 피그마 · 한글 문서처럼 맥이 그리지 못하는 종류는 파일 속 대표 이미지로
+  if (inner) { const u = innerUrl(inner, px); if (u) return u; }
   // 큰 그림은 사진 · 동영상이면 JPEG로 건네 훨씬 가볍게 한다 (투명한 부분이 있을 수 있는 종류는 그대로 PNG)
   const url = (img) => (px > 400 && /\.(jpe?g|heic|heif|tiff?|mov|mp4|m4v|avi|mkv|webm|dng|cr2|cr3|nef|arw|raf|orf|rw2)$/i.test(p) ? `data:image/jpeg;base64,${img.toJPEG(84).toString('base64')}` : img.toDataURL());
   if (IS_MAC) {
@@ -424,10 +439,25 @@ ipcMain.handle('files:thumb', async (_e, p, size) => {
 });
 
 // 맥의 훑어보기(Quick Look)로 내용을 확인
-ipcMain.handle('files:preview', (_e, p) => {
+// 맥이 그리지 못하는 종류는 파일 속 대표 이미지를 잠깐 꺼내 두고 그것을 보여준다 (앱을 끄면 지운다)
+let lookDir = null;
+async function innerFile(p) {
+  const inner = await embeddedImage(p);
+  if (!inner) return null;
+  if (!lookDir) lookDir = await fsp.mkdtemp(path.join(app.getPath('temp'), 'malkkeum-look-'));
+  for (const old of await fsp.readdir(lookDir)) await fsp.rm(path.join(lookDir, old), { force: true });
+  const ext = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }[inner.mime] || inner.mime.slice(6);
+  const file = path.join(lookDir, `${Date.now()}.${ext}`);
+  await fsp.writeFile(file, inner.data);
+  return file;
+}
+app.on('will-quit', () => { if (lookDir) try { fs.rmSync(lookDir, { recursive: true, force: true }); } catch { /* 임시 폴더라 맥이 나중에 치운다 */ } });
+ipcMain.handle('files:preview', async (_e, p) => {
   if (typeof p !== 'string' || !(lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p)) || !win) return false;
-  if (IS_MAC) { win.previewFile(p); return true; }
-  return false;
+  if (!IS_MAC) return false;
+  const inner = await innerFile(p).catch(() => null);
+  if (inner) win.previewFile(inner, path.basename(p)); else win.previewFile(p);
+  return true;
 });
 
 ipcMain.handle('trash:open', async () => {

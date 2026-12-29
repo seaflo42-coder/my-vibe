@@ -33,7 +33,7 @@ const DATE_OK = { '최근 7일': (d) => d >= AGO(8), '최근 30일': (d) => d >=
 const FOLDER = { 데스크탑: 'Desktop', 문서: 'Documents', 다운로드: 'Downloads', 그림: 'Pictures', 동영상: 'Movies', 라이브러리: 'Library', 휴지통: '.Trash' };
 
 /** 서로 독립된 묶음. 앱을 따로 띄워 나란히 돌린다 */
-const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find'];
+const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find', 'look'];
 
 async function checkTabs({ page, home, shot, settle, only }) {
   page.setDefaultTimeout(15000);
@@ -45,7 +45,7 @@ async function checkTabs({ page, home, shot, settle, only }) {
   const sound = async (what) => {
     const bad = await page.evaluate(() => {
       const out = [];
-      const m = /\[object[^\]]*\]|undefined|NaN|\bnull\b/.exec(document.body.innerText);
+      const m = /\[object[^\]]*\]|undefined|NaN|\b(null|false|true)\b/.exec(document.body.innerText);
       if (m) out.push(`깨진 글자 "${m[0]}"`);
       const win = document.querySelector('.window').getBoundingClientRect();
       const boxes = [...document.querySelectorAll('#cmdbar button, #cmdbar .info, .gacts button, .toolbar button, .toolbar .search, .sheet .search, .sheet .ibtn, .sheet .btn, .sheet .fbtn')].filter((b) => b.offsetParent).map((b) => [b, b.getBoundingClientRect()]);
@@ -55,6 +55,8 @@ async function checkTabs({ page, home, shot, settle, only }) {
         if (r.height > 48) out.push(`두 줄로 접힌 버튼: ${b.innerText}`);
         if (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1) out.push(`글자가 잘린 버튼: ${b.innerText}`);
       }
+      // 화면이 옆으로 밀려 왼쪽이 잘리지 않아야 한다 (스스로 넘길 수 있는 줄은 빼고)
+      for (const e of document.querySelectorAll('.window, .window *')) if (e.scrollLeft > 0 && getComputedStyle(e).overflowX === 'hidden') out.push(`옆으로 밀려 잘린 화면: ${e.className} ${e.scrollLeft}px`);
       // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
       for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
       const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
@@ -611,6 +613,61 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await page.fill('#searchInput', 'old');
   await page.waitForFunction(() => document.querySelectorAll('.applist .cell').length === 1);
   await page.click('#searchClear');
+  }
+
+  // ---------- 9. 디자인 · 문서 파일의 미리보기 ----------
+  if (only === 'look') {
+  const dir = path.join(home, 'Documents/시안');
+  const files = fs.readdirSync(dir).map((n) => n.normalize('NFC')).filter((n) => !n.startsWith('그림 없는'));
+  /** where 안에서 이름이 n인 줄(카드)의 그림이 진짜 그림인지. 아이콘이면 false */
+  const drawn = (scope, row, n) => page.waitForFunction(([sc, r, name]) => {
+    const e = [...document.querySelectorAll(`${sc} ${r}`)].find((x) => x.innerText.normalize('NFC').includes(name));
+    if (!e) return false;
+    e.scrollIntoView({ block: 'center' });
+    const i = e.querySelector('.thumb img');
+    return !!i && i.complete && i.naturalWidth / i.naturalHeight > 1.25 && i.naturalWidth / i.naturalHeight < 1.4 && !i.classList.contains('tiny');
+  }, [scope, row, n]).catch(() => { throw new Error(`미리보기가 나오지 않음: ${scope} ${n}`); });
+  await page.click('.nav-item:has-text("파일 종류")');
+  for (const x of ['psd', 'ai', 'png', 'mov', 'mp4', 'zip', 'bin']) if (await page.locator(`.tchip[data-ext="${x}"][aria-pressed="true"]`).count()) await page.click(`.tchip[data-ext="${x}"]`);
+  for (const x of ['fig', 'sketch', 'xd', 'procreate', 'indd', 'afdesign', 'hwp', 'hwpx', 'dwg']) await page.click(`.tchip[data-ext="${x}"]`);
+  await page.waitForFunction(() => document.querySelectorAll('.typelist label.row').length >= 12);
+  for (const n of files) await drawn('.typelist', 'label.row', n);
+  await settle(300);
+  await shot('t9-look-list');
+  await sound('디자인 파일 목록');
+  // 크게 보기에서도 그림이 나오고, 그림이 없는 파일은 아이콘으로 나온다
+  await page.locator('#zoom').evaluate((e) => { e.value = '45'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForSelector('.typelist .pcard');
+  for (const n of files) await drawn('.typelist', '.pcard', n);
+  await page.locator('.typelist .pcard').first().evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await settle(700);
+  await shot('t9-look-cards');
+  await sound('디자인 파일 크게 보기');
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 900 }); await settle(300); await sound(`디자인 파일 크게 보기 ${w}`); await shot(`t9-look-cards-${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  // 다른 탭과 다른 보기, 폴더 화면에서도 똑같이
+  await goTab('중복 파일');
+  await drawn('#main', '.group-head', '쇼핑앱 화면.fig'); // 똑같은 파일끼리라 그림은 묶음 머리에 하나만 나온다
+  await goTab('정리 추천');
+  await page.click('.cat:has-text("오래된 다운로드") .cat-head');
+  await drawn('#main', 'label.row', '쇼핑앱 화면.fig');
+  await page.click('#viewSeg [data-mode="gallery"]');
+  await page.locator('.strip .cellthumb', { hasText: '쇼핑앱' }).or(page.locator('.strip .cellthumb[title*="쇼핑앱"], .strip .cellthumb[aria-label*="쇼핑앱"]')).first().click();
+  await page.waitForFunction(() => { const i = document.querySelector('.thumb.xl img'); return i && i.naturalWidth >= 400; });
+  await settle(300);
+  await shot('t9-look-gallery');
+  await sound('갤러리 보기의 디자인 파일');
+  await page.click('#viewSeg [data-mode="list"]');
+  await page.click('.nav-item:has-text("파일 종류")');
+  await page.locator('.typelist .pcard', { hasText: '용역 계약서.hwp' }).locator('[aria-label^="말끔에서"]').click();
+  await page.waitForSelector('.sheet .row');
+  for (const n of files) await drawn('.sheet', '.row', n);
+  await settle(300);
+  await shot('t9-look-folder');
+  await sound('폴더 화면의 디자인 파일');
+  await page.keyboard.press('Escape');
+  // 눈 버튼: 맥에서는 꺼낸 그림을 훑어보기 창으로 보여준다
+  if (process.platform === 'darwin') for (const n of ['쇼핑앱 화면.fig', '그림 없는 파일.fig']) assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(dir, n)), true, n);
   }
 
   // ---------- 8. 검색 ----------

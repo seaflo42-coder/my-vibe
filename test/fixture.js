@@ -147,4 +147,4 @@ function makeHome({ photos = false } = {}) {
 }
 
 
-module.exports = { makeHome, MB };
+module.exports = { makeHome, MB, png, photoSet };

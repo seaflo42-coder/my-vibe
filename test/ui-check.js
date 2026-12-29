@@ -11,7 +11,8 @@ const path = require('path');
 const http = require('http');
 const assert = require('node:assert');
 const { _electron: electron } = require('playwright-core');
-const { makeHome } = require('./fixture');
+const { makeHome, photoSet } = require('./fixture');
+const { lookFiles } = require('./embed');
 const { checkTabs, TAB_PARTS } = require('./tabs');
 
 async function run(part) {
@@ -23,6 +24,14 @@ async function run(part) {
   const nest = require('path').join(home, 'Library/Caches/com.example.app/previews');
   require('fs').mkdirSync(nest, { recursive: true });
   for (const [n, size] of [['one.bin', 700000], ['two.bin', 300000]]) require('fs').writeFileSync(require('path').join(nest, n), require('crypto').randomBytes(size));
+  if (part === 'look') {
+    // 맥이 그리지 못하는 종류: 파일 속 대표 이미지가 보여야 한다. 같은 피그마 파일은 다운로드와 문서 두 곳에 둔다
+    const files = lookFiles(Object.values(photoSet()));
+    fs.mkdirSync(path.join(home, 'Documents/시안'), { recursive: true });
+    for (const [n, data] of Object.entries(files)) fs.writeFileSync(path.join(home, 'Documents/시안', n), data);
+    const old = path.join(home, 'Downloads/쇼핑앱 화면.fig');
+    fs.writeFileSync(old, files['쇼핑앱 화면.fig']); fs.utimesSync(old, new Date(Date.now() - 400 * 86400000), new Date(Date.now() - 400 * 86400000));
+  }
   if (part === 'find') {
     // 오래된 다운로드의 폴더 깊숙이 든 파일. 한글 이름 하나는 맥처럼 자모로 나눠 적는다(NFD)
     const old = path.join(home, 'Downloads/2023 목업 자료');

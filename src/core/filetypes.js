@@ -2,7 +2,7 @@
 // "파일 종류" 탭에서 찾아 주는 확장자 목록. 묶음 순서와 이름이 화면에 그대로 나온다.
 const w = (list) => list.split(' ');
 const TYPE_GROUPS = [
-  { id: 'design', title: '디자인', kind: '디자인 파일', exts: w('ai ait eps psd psb psdt indd indt idml sketch fig xd afdesign afphoto afpub svg svgz cdr xcf procreate clip csp kra ora sai mdp pdn pxd pxm graffle drawio vsdx studio') },
+  { id: 'design', title: '디자인', kind: '디자인 파일', exts: w('ai ait eps psd psb psdt indd indt idml sketch fig xd afdesign afphoto afpub af svg svgz cdr xcf procreate clip csp kra ora sai mdp pdn pxd pxm graffle drawio vsdx studio') },
   { id: 'image', title: '이미지', kind: '이미지', exts: w('jpg jpeg jpe jfif png gif heic heif webp avif jxl tif tiff bmp ico icns tga exr hdr pcx raw cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf kdc 3fr iiq') },
   { id: 'video', title: '동영상', kind: '동영상', exts: w('mov mp4 m4v avi mkv wmv webm flv f4v mpg mpeg m2v mts m2ts m2t ts 3gp 3g2 vob mxf ogv divx asf rm rmvb dv mod tod braw r3d insv lrv') },
   { id: 'audio', title: '음악·소리', kind: '소리 파일', exts: w('mp3 m4a m4b m4r wav aif aiff aifc flac alac aac ogg oga wma opus mid midi caf amr ape wv mka ac3 dts dsf au ra') },
