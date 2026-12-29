@@ -19,6 +19,7 @@ const { indexTree, searchIndex } = require('../core/find');
 const store = require('../core/store');
 const similar = require('../core/similar');
 const { embeddedImage } = require('../core/embedded');
+const video = require('./video');
 const update = require('../core/update');
 
 let win = null;
@@ -64,7 +65,7 @@ function createWindow() {
   // 앱 안에서 외부 페이지로 이동하거나 새 창을 여는 일은 막는다
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; video.quit(); }); // 장면을 뽑는 숨은 창이 남아 앱이 꺼지지 않는 일이 없게
 }
 
 function send(channel, data) {
@@ -409,7 +410,10 @@ function innerUrl({ mime, data }, px) {
     if (img.isEmpty()) return null;
     const { width, height } = img.getSize();
     const k = px / Math.max(width, height);
-    if (k < 1) return img.resize({ width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)), quality: 'best' }).toDataURL();
+    if (k < 1) {
+      const out = img.resize({ width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)), quality: 'best' });
+      return mime === 'image/jpeg' ? `data:image/jpeg;base64,${out.toJPEG(86).toString('base64')}` : out.toDataURL();
+    }
   }
   return data.length < 12e6 ? `data:${mime};base64,${data.toString('base64')}` : null;
 }
@@ -419,6 +423,8 @@ ipcMain.handle('files:thumb', async (_e, p, size) => {
   const px = Math.min(1280, Math.max(32, Number(size) || 72)); // 갤러리와 크게 보기에서는 더 크게
   const inner = await embeddedImage(p); // 피그마 · 한글 문서처럼 맥이 그리지 못하는 종류는 파일 속 대표 이미지로
   if (inner) { const u = innerUrl(inner, px); if (u) return u; }
+  const still = await video.still(p); // webm · mkv는 한 장면을 뽑아서
+  if (still) { const u = innerUrl({ mime: 'image/jpeg', data: still }, px); if (u) return u; }
   // 큰 그림은 사진 · 동영상이면 JPEG로 건네 훨씬 가볍게 한다 (투명한 부분이 있을 수 있는 종류는 그대로 PNG)
   const url = (img) => (px > 400 && /\.(jpe?g|heic|heif|tiff?|mov|mp4|m4v|avi|mkv|webm|dng|cr2|cr3|nef|arw|raf|orf|rw2)$/i.test(p) ? `data:image/jpeg;base64,${img.toJPEG(84).toString('base64')}` : img.toDataURL());
   if (IS_MAC) {
@@ -454,11 +460,13 @@ async function innerFile(p) {
 app.on('will-quit', () => { if (lookDir) try { fs.rmSync(lookDir, { recursive: true, force: true }); } catch { /* 임시 폴더라 맥이 나중에 치운다 */ } });
 ipcMain.handle('files:preview', async (_e, p) => {
   if (typeof p !== 'string' || !(lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p)) || !win) return false;
+  if (video.isVideo(p)) return video.play(p); // 훑어보기가 열지 못하는 동영상은 말끔 안에서 재생한다
   if (!IS_MAC) return false;
   const inner = await innerFile(p).catch(() => null);
   if (inner) win.previewFile(inner, path.basename(p)); else win.previewFile(p);
   return true;
 });
+ipcMain.handle('files:previewEnd', () => { video.stop(); return true; });
 
 ipcMain.handle('trash:open', async () => {
   await shell.openPath(path.join(HOME, '.Trash'));
@@ -1025,8 +1033,9 @@ function buildMenu() {
 app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'; // 유리 위의 밝은 글자가 항상 잘 보이도록 어두운 재질로 고정
   buildMenu();
+  video.start();
   createWindow();
   if (IS_MAC) systemPreferences.on('accent-color-changed', () => send('app:accent-changed', accentHex()));
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on('activate', () => { if (!win) createWindow(); });
 });
 app.on('window-all-closed', () => { stopWorker(); photos.run++; app.quit(); });

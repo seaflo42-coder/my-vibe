@@ -82,4 +82,12 @@ function lookFiles(art) {
   };
 }
 
-module.exports = { lookFiles, zip, hwp, xmp, psb, blend, dwg };
+/** 짧은 시험 동영상(test/clips). 앞 0.5초는 까만 화면이다. size까지 빈 칸을 덧붙여 큰 파일로 만든다 */
+function clip(name, size = 0) {
+  const b = require('fs').readFileSync(require('path').join(__dirname, 'clips', name));
+  if (size < b.length + 16) return b;
+  const pad = Buffer.alloc(size - b.length); pad[0] = 0xec; pad[1] = 0x01; pad.writeUIntBE(pad.length - 9, 3, 6);
+  return Buffer.concat([b, pad]);
+}
+
+module.exports = { clip, lookFiles, zip, hwp, xmp, psb, blend, dwg };

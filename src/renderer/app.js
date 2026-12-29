@@ -850,7 +850,45 @@
   const openBtn = (it) => iconBtn('open', it.isDir ? '말끔에서 이 폴더 열기' : '말끔에서 이 파일이 든 폴더 열기', () => openFolder(it.isDir ? it.path : it.path.slice(0, it.path.lastIndexOf('/')), it.path));
   async function preview(path) {
     const ok = await api.preview(path);
-    if (!ok) api.reveal(path);
+    if (!ok) api.reveal(path); else if (ok.url) playVideo(path, ok);
+  }
+  /** 맥의 훑어보기가 열지 못하는 동영상(webm · mkv)을 재생하는 창. 훑어보기처럼 스페이스나 Esc로 닫는다 */
+  function playVideo(path, { url, quiet }) {
+    if (document.querySelector('.player')) return;
+    closeMenu();
+    const s = split(path);
+    const back = document.activeElement;
+    const clock = (t) => { const n = Math.round(t); const m = Math.floor(n / 60); return `${m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : m}:${String(n % 60).padStart(2, '0')}`; };
+    const v = h('video', { src: url, controls: true, autoplay: true, controlslist: 'nodownload nofullscreen noplaybackrate noremoteplayback', disablepictureinpicture: true, tabindex: '0', 'aria-label': `${s.name} 재생` });
+    const sub = h('div', { class: 'sub num' }, s.dir);
+    const why = h('div', { class: 'why' + (quiet ? ' warnt' : ''), role: 'status' }, quiet ? '이 동영상의 소리는 말끔에서 들을 수 없는 형식이라 화면만 나와요.' : '');
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      v.pause(); v.removeAttribute('src'); v.load();
+      ov.remove(); api.previewEnd();
+      if (back && back.isConnected) back.focus({ preventScroll: true });
+    };
+    const onKey = (e) => {
+      if (e.key !== 'Escape' && !(e.key === ' ' && !e.target.closest('button'))) return;
+      e.preventDefault(); e.stopPropagation(); // 뒤에 있는 폴더 화면까지 함께 닫히지 않게
+      if (!e.repeat) close();
+    };
+    const screen = h('div', { class: 'screen' }, v);
+    v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) { cannot(); return; } sub.textContent = [Number.isFinite(v.duration) && clock(v.duration), `${nf.format(v.videoWidth)}×${nf.format(v.videoHeight)}`, s.dir].filter(Boolean).join(' · '); });
+    const cannot = () => { // 화면은 못 읽고 소리만 읽는 파일도 여기로 온다
+      if (!ov.isConnected || screen.classList.contains('off')) return;
+      v.pause(); why.textContent = ''; screen.classList.add('off');
+      screen.replaceChildren(h('div', { class: 'cannot' }, h('div', { class: 't' }, '이 동영상은 말끔에서 재생할 수 없어요'), h('div', { class: 'd' }, '오래되었거나 드문 방식으로 만든 동영상이에요. Finder에서 찾아 평소 쓰는 동영상 앱으로 열어 주세요.')));
+    };
+    v.addEventListener('error', cannot);
+    const ov = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === ov) close(); } },
+      h('div', { class: 'sheet player fresh', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${s.name} 미리보기` },
+        h('div', { class: 'sheet-top' }, h('div', { class: 'text' }, h('h2', { title: path }, s.name), sub), iconBtn('x', '닫기', close)),
+        screen,
+        h('div', { class: 'sheet-foot' }, h('button', { class: 'btn', onclick: () => api.reveal(path) }, icon('leave'), 'Finder에서 보기'), why)));
+    document.addEventListener('keydown', onKey, true);
+    $('modalRoot').append(ov);
+    v.focus({ preventScroll: true });
   }
 
   // ---------- 파일 종류 · 정렬 ----------

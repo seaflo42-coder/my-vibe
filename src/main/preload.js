@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('api', {
   reveal: (p) => ipcRenderer.invoke('files:reveal', p),
   thumb: (p, size) => ipcRenderer.invoke('files:thumb', p, size),
   preview: (p) => ipcRenderer.invoke('files:preview', p),
+  previewEnd: () => ipcRenderer.invoke('files:previewEnd'),
   openTrash: () => ipcRenderer.invoke('trash:open'),
   emptyTrash: () => ipcRenderer.invoke('trash:empty'),
   openPrivacySettings: () => ipcRenderer.invoke('app:openPrivacySettings'),

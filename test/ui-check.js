@@ -12,7 +12,7 @@ const http = require('http');
 const assert = require('node:assert');
 const { _electron: electron } = require('playwright-core');
 const { makeHome, photoSet } = require('./fixture');
-const { lookFiles } = require('./embed');
+const { lookFiles, clip } = require('./embed');
 const { checkTabs, TAB_PARTS } = require('./tabs');
 
 async function run(part) {
@@ -29,6 +29,11 @@ async function run(part) {
     const files = lookFiles(Object.values(photoSet()));
     fs.mkdirSync(path.join(home, 'Documents/시안'), { recursive: true });
     for (const [n, data] of Object.entries(files)) fs.writeFileSync(path.join(home, 'Documents/시안', n), data);
+    const tapes = { '제품 소개.webm': clip('vp9.webm', 1600000), '회의 녹화.mkv': clip('h264.mkv', 1300000), '공연 실황.mkv': clip('ac3.mkv'), '아이폰 촬영본.mkv': clip('hevc.mkv'), '옛날 비디오.mkv': clip('xvid.mkv') };
+    fs.mkdirSync(path.join(home, 'Movies/영상'), { recursive: true });
+    for (const [n, data] of Object.entries(tapes)) fs.writeFileSync(path.join(home, 'Movies/영상', n), data);
+    const tape = path.join(home, 'Downloads/제품 소개.webm');
+    fs.writeFileSync(tape, tapes['제품 소개.webm']); fs.utimesSync(tape, new Date(Date.now() - 400 * 86400000), new Date(Date.now() - 400 * 86400000));
     const old = path.join(home, 'Downloads/쇼핑앱 화면.fig');
     fs.writeFileSync(old, files['쇼핑앱 화면.fig']); fs.utimesSync(old, new Date(Date.now() - 400 * 86400000), new Date(Date.now() - 400 * 86400000));
   }
@@ -428,7 +433,8 @@ async function run(part) {
     await p2.waitForSelector('.toast:has-text("1개 항목을 휴지통으로 옮겼어요")', { timeout: 30000 });
     assert.ok(!fs.existsSync(path.join(home, 'Movies/clip.mp4')));
     }
-    assert.deepStrictEqual(errors, []);
+    // look은 닫은 동영상을 다시 읽으려 해서 일부러 한 번 거절당한다. 그 한 건 말고는 오류가 없어야 한다
+    assert.deepStrictEqual(errors, part === 'look' ? ['Failed to load resource: the server responded with a status of 404 (Not Found)'] : []);
     console.log(`UI 확인 통과 (${part})`);
   } catch (e) {
     try {

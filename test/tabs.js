@@ -668,6 +668,81 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await shot('t9-look-folder');
   await sound('폴더 화면의 디자인 파일');
   await page.keyboard.press('Escape');
+  // 동영상(webm · mkv): 까만 첫 장면이 아닌 그림이 나오고, 눈 버튼을 누르면 말끔 안에서 재생된다
+  const reels = ['제품 소개.webm', '회의 녹화.mkv', '공연 실황.mkv'];
+  await page.click('.tp-top button:has-text("모두 해제")');
+  for (const x of ['webm', 'mkv']) await page.click(`.tchip[data-ext="${x}"]`);
+  await page.waitForFunction(() => document.querySelectorAll('.typelist .pcard').length === 6);
+  for (const n of reels) await drawn('.typelist', '.pcard', n);
+  const bright = await page.locator('.typelist .pcard', { hasText: '회의 녹화.mkv' }).locator('.thumb img').evaluate((i) => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(i, 0, 0, 8, 8); return Math.max(...c.getImageData(0, 0, 8, 8).data.filter((_v, k) => k % 4 !== 3)); });
+  assert.ok(bright > 80, `까만 장면이 아님 (${bright})`);
+  await page.locator('#zoom').evaluate((e) => { e.value = '8'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+  for (const n of reels) await drawn('.typelist', '.pcard', n);
+  console.log(`아이폰 방식(HEVC) mkv의 장면: ${await page.locator('.typelist .pcard', { hasText: '아이폰 촬영본' }).locator('.thumb img').evaluate((i) => i.naturalWidth > 200).catch(() => false)}`);
+  await settle(600);
+  await shot('t9-video-cards');
+  await sound('동영상 크게 보기');
+  await page.locator('#zoom').evaluate((e) => { e.value = '0'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForSelector('.typelist label.row');
+  for (const n of reels) await drawn('.typelist', 'label.row', n);
+  const eye = async (n) => { const r = page.locator('.typelist label.row', { hasText: n }).last(); await r.hover(); await r.locator('[aria-label="미리보기"]').click(); await page.waitForSelector('.player'); await page.waitForFunction(() => !document.querySelector('.player').getAnimations().length); };
+  const spot = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.player .btn, .player .ibtn')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; })));
+  await eye('회의 녹화.mkv');
+  const before = await spot();
+  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return v && v.currentTime > 0.6 && v.videoWidth === 320; });
+  assert.match(await text('.player .sub'), /^0:02 · 320×240 · ~\/Movies\/영상$/);
+  assert.strictEqual(await spot(), before, '동영상을 불러온 뒤에도 버튼이 제자리');
+  // 원하는 곳으로 넘길 수 있다
+  await page.locator('.player video').evaluate((v) => { v.pause(); v.currentTime = 1.5; });
+  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return !v.seeking && Math.abs(v.currentTime - 1.5) < 0.2; });
+  await settle(500);
+  await shot('t9-video-play');
+  await sound('동영상 재생 창');
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 720 }); await settle(200); await sound(`동영상 재생 창 ${w}`); await shot(`t9-video-play-${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  const src = await page.locator('.player video').getAttribute('src');
+  await page.keyboard.press('Space');
+  await page.waitForSelector('.player', { state: 'detached' });
+  assert.ok(await page.locator('.typelist label.row').count() >= 6 && (await where()) === '파일 종류', '닫으면 보던 자리 그대로');
+  // 창을 닫은 뒤에는 그 주소로 파일을 읽을 수 없고, 아무 파일이나 재생할 수도 없다
+  const reach = (u) => page.evaluate((x) => new Promise((ok) => { const v = document.createElement('video'); v.onloadedmetadata = () => ok(true); v.onerror = () => ok(false); v.src = x; }), u);
+  assert.strictEqual(await reach(`${src}?다시`), false, '닫은 뒤에는 읽을 수 없음'); // 주소를 조금 바꿔, 재생기가 기억해 둔 것이 아니라 앱이 새로 건네는지 본다
+  assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(home, 'Library/몰래.mkv')), false, '목록에 없는 파일은 재생하지 않음');
+  await eye('공연 실황.mkv');
+  assert.match(await text('.player .why'), /소리는 말끔에서 들을 수 없는/);
+  await sound('소리 없는 동영상');
+  await page.keyboard.press('Escape');
+  await eye('옛날 비디오.mkv');
+  await page.waitForSelector('.player .cannot');
+  assert.strictEqual(await page.locator('.player video').count(), 0, '소리만 따로 나오지 않는다');
+  await settle(300);
+  await shot('t9-video-cannot');
+  await sound('재생할 수 없는 동영상');
+  await page.click('.player [aria-label="닫기"]');
+  await page.waitForSelector('.player', { state: 'detached' });
+  // 다른 탭: 중복 파일, 정리 추천, 갤러리의 스페이스, 폴더 화면
+  await goTab('중복 파일');
+  await drawn('#main', '.group-head', '제품 소개.webm');
+  await goTab('정리 추천');
+  await drawn('#main', 'label.row', '제품 소개.webm');
+  await page.click('#viewSeg [data-mode="gallery"]');
+  await page.locator('.strip .cellthumb[title*="제품 소개"]').first().click();
+  await page.waitForFunction(() => { const i = document.querySelector('.thumb.xl img'); return i && i.naturalWidth === 320; });
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return v && v.currentTime > 0; });
+  await page.keyboard.press('Space');
+  await page.waitForSelector('.player', { state: 'detached' });
+  await page.locator('.detail [aria-label^="말끔에서"]').click();
+  await page.waitForSelector('.sheet .row');
+  await drawn('.sheet', '.row', '제품 소개.webm');
+  const inFolder = page.locator('.sheet .row', { hasText: '제품 소개.webm' });
+  await inFolder.hover(); await inFolder.locator('[aria-label="미리보기"]').click();
+  await page.waitForSelector('.player video');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.player', { state: 'detached' });
+  assert.ok(await page.locator('.sheet .row').count(), '재생 창만 닫히고 폴더 화면은 남는다');
+  await page.keyboard.press('Escape');
+  await page.click('#viewSeg [data-mode="list"]');
   // 눈 버튼: 맥에서는 꺼낸 그림을 훑어보기 창으로 보여준다
   if (process.platform === 'darwin') for (const n of ['쇼핑앱 화면.fig', '그림 없는 파일.fig']) assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(dir, n)), true, n);
   }
