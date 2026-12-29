@@ -1,0 +1,207 @@
+name: (임시) 맥이 스스로 미리보기를 그리는 확장자 재기
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/diagnose.yml']
+jobs:
+  look:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - name: 공개 예제 파일로 재기
+        run: |
+          mkdir -p /tmp/look/f && cd /tmp/look
+          cat > list.txt <<'EOF'
+          ai https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testAI_PS.ai
+          psd https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testPSD.psd
+          psd https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testPSD2.psd
+          indd https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testINDD.indd
+          idml https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testIndesign.idml
+          svg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pkg-module/src/test/resources/test-documents/testSVG.svg
+          svg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pkg-module/src/test/resources/test-documents/testSVG_no_xml_header.svg
+          svgz https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pkg-module/src/test/resources/test-documents/testSVG.svgz
+          webp https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testWEBP.webp
+          webp https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testWebp_Alpha_Lossy.webp
+          avif https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testAVIF.avif
+          avif https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testAVIF_XMP.avif
+          jxl https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testJXL.jxl
+          jxl https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testJXL_exif.jxl
+          hdr https://raw.githubusercontent.com/apache/tika/main/tika-core/src/test/resources/test-documents/ang20150420t182050_corr_v1e_img.hdr
+          hdr https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-extended/tika-parser-scientific-module/src/test/resources/test-documents/envi_test_header.hdr
+          ico https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testICO.ico
+          ico https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testICO.ico
+          icns https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testICNS.icns
+          icns https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testICNS_basic.icns
+          cr2 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testCR2.cr2
+          cr2 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testCR2.cr2
+          nef https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testNEF.nef
+          nef https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testNEF.nef
+          arw https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testARW.arw
+          arw https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testARW.arw
+          dng https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testDNG.dng
+          dng https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testDNG_bigtiff.dng
+          bmp https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testBMP.bmp
+          gif https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/baseball.gif
+          gif https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testGIF.gif
+          heic https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/IMG_1034.heic
+          heic https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-image-module/src/test/resources/test-documents/testHEIF.heic
+          mov https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testMP4_QuickTimeMetadata.mov
+          mp4 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-ml/tika-transcribe-aws/src/test/resources/test-documents/en-US_%28Hi%29.mp4
+          mp4 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-ml/tika-transcribe-aws/src/test/resources/test-documents/ko-KR_%28Annyeonghaseyo%29.mp4
+          mkv https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testMKV.mkv
+          wmv https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testWMV.wmv
+          wmv https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testWMV_WMV2.wmv
+          webm https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testWEBM.webm
+          flv https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testFLV.flv
+          mp3 https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/testMP3_twoCovers.mp3
+          mp3 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-ml/tika-transcribe-aws/src/test/resources/test-documents/ShortAudioSampleFrench.mp3
+          m4a https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testMP4.m4a
+          m4a https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testMP4_drm.m4a
+          wav https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testWAV.wav
+          flac https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testFLAC.flac
+          flac https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testFLAC.flac
+          ogg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testVORBIS.ogg
+          ogg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testVORBIS.ogg
+          wma https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testWMA.wma
+          opus https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testOPUS.opus
+          aif https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testAIFF.aif
+          mid https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-audiovideo-module/src/test/resources/test-documents/testMID.mid
+          pdf https://raw.githubusercontent.com/apache/tika/main/tika-core/src/test/resources/test-documents/testOverlappingText.pdf
+          pdf https://raw.githubusercontent.com/apache/tika/main/tika-serialization/src/test/resources/test-documents/testOverlappingText.pdf
+          doc https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/2pic.doc
+          doc https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/test.doc
+          docx https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/2exe.docx
+          docx https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/2pic.docx
+          ppt https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testOptionalHyphen.ppt
+          ppt https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testPPT.ppt
+          pptx https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testOptionalHyphen.pptx
+          pptx https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-ocr-module/src/test/resources/test-documents/testOCR.pptx
+          xls https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/pic.xls
+          xls https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/jxl.xls
+          xlsx https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/pic.xlsx
+          xlsx https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testEXCEL.xlsx
+          pages https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/testPages.pages
+          pages https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/testPages2013.pages
+          numbers https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/tableNames.numbers
+          numbers https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/testNumbers.numbers
+          key https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/testTables.key
+          key https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-apple-module/src/test/resources/test-documents/testKeynote.key
+          txt https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-core/src/test/resources/test-documents/french.txt
+          txt https://raw.githubusercontent.com/apache/tika/main/tika-pipes/tika-pipes-core/src/test/resources/test-documents/file-list.txt
+          rtf https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/testRTF_npeFromWMFInTikaServer.rtf
+          rtf https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testOptionalHyphen.rtf
+          md https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-text-module/src/test/resources/test-documents/testMARKDOWN.md
+          md https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-text-module/src/test/resources/test-documents/testMARKDOWN_dataURI.md
+          csv https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/foo.csv
+          csv https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testCSV.csv
+          odt https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testPhoneNumberExtractor.odt
+          odt https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testFooter.odt
+          ods https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/test-columnar.ods
+          ods https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testFooter.ods
+          odp https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testODP_NPE.odp
+          odp https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testODPMacro.odp
+          epub https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testEPUB.epub
+          epub https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testEPUB_xml_ext.epub
+          mobi https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testMOBI.mobi
+          mobi https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testMOBI_hybrid.mobi
+          azw3 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testMOBI_kf8.azw3
+          eml https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testLotusEml.eml
+          eml https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testThunderbirdEml.eml
+          fb2 https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-xml-module/src/test/resources/test-documents/test.fb2
+          djvu https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testDJVU.djvu
+          vsdx https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testVISIO.vsdx
+          vsdx https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testVISIO_text.vsdx
+          xps https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testPPT.xps
+          xps https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testXLSX.xps
+          dwg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-cad-module/src/test/resources/test-documents/testDWG2000.dwg
+          dwg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-cad-module/src/test/resources/test-documents/testDWG2004.dwg
+          dxf https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testDXF_ascii.dxf
+          dxf https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testDXF_ascii_no_header.dxf
+          stl https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testSTL-ascii.stl
+          stl https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testSTL-binary.stl
+          ttf https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-font-module/src/test/resources/test-documents/testTrueType3.ttf
+          json https://raw.githubusercontent.com/apache/tika/main/tika-pipes/tika-pipes-plugins/tika-pipes-json/src/test/resources/test-documents/test.json
+          json https://raw.githubusercontent.com/apache/tika/main/tika-pipes/tika-pipes-plugins/tika-pipes-json/src/test/resources/test-documents/test-with-unpack.json
+          html https://raw.githubusercontent.com/apache/tika/main/tika-java7/src/test/resources/test-documents/test.html
+          html https://raw.githubusercontent.com/apache/tika/main/tika-server/tika-server-standard/src/test/resources/test-documents/testHTML.html
+          xml https://raw.githubusercontent.com/apache/tika/main/tika-core/src/test/resources/test-documents/example.xml
+          xml https://raw.githubusercontent.com/apache/tika/main/tika-core/src/test/resources/test-documents/mock_times.xml
+          js https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-code-module/src/test/resources/test-documents/testJS.js
+          js https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-code-module/src/test/resources/test-documents/testJS_HTML.js
+          css https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testCSS.css
+          zip https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testTika4424.zip
+          zip https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pkg-module/src/test/resources/test-documents/gbk.zip
+          dmg https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-pkg-module/src/test/resources/test-documents/test-documents.dmg
+          ipynb https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-miscoffice-module/src/test/resources/test-documents/testJupyter.ipynb
+          srt https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/test_subrip.srt
+          ics https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testICalendar.ics
+          ics https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-integration-tests/src/test/resources/test-documents/testICalendar_w_prodId.ics
+          java https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-code-module/src/test/resources/test-documents/testJAVA.java
+          c https://raw.githubusercontent.com/apache/tika/main/tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-code-module/src/test/resources/test-documents/testC.c
+          fig https://raw.githubusercontent.com/OpenFig-org/openfig-core/HEAD/test-fixtures/OpenFigs.fig
+          fig https://raw.githubusercontent.com/OpenFig-org/openfig-core/HEAD/test-fixtures/circle.fig
+          fig https://raw.githubusercontent.com/OpenFig-org/openfig-core/HEAD/test-fixtures/vector-network/circle-and-rounded-rectangle-outline-stroke.fig
+          sketch https://raw.githubusercontent.com/sketch-hq/sketch-document/HEAD/packages/file/src/__tests__/with-assistants.sketch
+          sketch https://raw.githubusercontent.com/sketch-hq/sketch-document/HEAD/packages/file/src/__tests__/with-color-variables.sketch
+          xd https://raw.githubusercontent.com/iamogbz/macos-quick-look-plugin-adobe-xd/HEAD/docs/example/file01.xd
+          xd https://raw.githubusercontent.com/iamogbz/macos-quick-look-plugin-adobe-xd/HEAD/docs/example/file02.xd
+          procreate https://raw.githubusercontent.com/k4yt3x/flowerhd/HEAD/Procreate/%E5%8F%B6.procreate
+          procreate https://raw.githubusercontent.com/k4yt3x/flowerhd/HEAD/Procreate/%E5%98%BF%E5%98%BF.procreate
+          afdesign https://raw.githubusercontent.com/NickBeeuwsaert/AFDesignLoad/HEAD/testDesigns/color.afdesign
+          afdesign https://raw.githubusercontent.com/NickBeeuwsaert/AFDesignLoad/HEAD/testDesigns/layer_mode.afdesign
+          afphoto https://raw.githubusercontent.com/anhari/neat-grids/HEAD/default_neat_grid_desktop.afphoto
+          hwp https://raw.githubusercontent.com/hahnlee/hwp-rs/HEAD/crates/hwp/tests/integration/hancom/files/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_5.0_revision1.3.hwp
+          hwp https://raw.githubusercontent.com/hahnlee/hwp-rs/HEAD/crates/hwp/tests/integration/hancom/files/%ED%95%9C%EA%B8%80%EB%AC%B8%EC%84%9C%ED%8C%8C%EC%9D%BC%ED%98%95%EC%8B%9D_%EC%88%98%EC%8B%9D_revision1.3.hwp
+          hwpx https://raw.githubusercontent.com/neolord0/hwpxlib/HEAD/testFile/error/20230413/test.hwpx
+          hwpx https://raw.githubusercontent.com/neolord0/hwpxlib/HEAD/testFile/error/20230426/HwpxTest1.hwpx
+          cbz https://raw.githubusercontent.com/KDE/kio-extras/HEAD/thumbnail/autotests/data/corpus/sample.cbz
+          epub https://raw.githubusercontent.com/KDE/kio-extras/HEAD/thumbnail/autotests/data/corpus/sample.epub
+          kra https://raw.githubusercontent.com/KDE/kio-extras/HEAD/thumbnail/autotests/data/corpus/sample.kra
+          skp https://raw.githubusercontent.com/SketchUp/testup-2/HEAD/tests/SketchUp%20Ruby%20API/TC_Sketchup/skp-v6.skp
+          skp https://raw.githubusercontent.com/SketchUp/testup-2/HEAD/tests/SketchUp%20Ruby%20API/TC_Sketchup/skp-vff-hard-block.skp
+          3mf https://raw.githubusercontent.com/prusa3d/PrusaSlicer/HEAD/src/slic3r-shared/test/data/fdm_roundtrip1.3mf
+          3mf https://raw.githubusercontent.com/prusa3d/PrusaSlicer/HEAD/src/slic3r-shared/test/data/fdm_roundtrip2.3mf
+          blend https://raw.githubusercontent.com/KhronosGroup/glTF-Blender-IO/HEAD/tests/pbr_node/glTF2.blend
+          blend https://raw.githubusercontent.com/KhronosGroup/glTF-Blender-IO/HEAD/tests/pbr_node/glTF2_Principled.blend
+          clip https://raw.githubusercontent.com/dobrokot/clip_to_psd/HEAD/tests/test_export_all_features.clip
+          psb https://raw.githubusercontent.com/psd-tools/psd-tools/HEAD/tests/psd_files/0layers.psb
+          psb https://raw.githubusercontent.com/psd-tools/psd-tools/HEAD/tests/psd_files/0layers_tblocks.psb
+          webm https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/packages/demos/videos/toolbar.webm
+          fig https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/packages/docs/developers/comark/checkout.fig
+          sketch https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/packages/sketch/tests/fixtures/saved.sketch
+          sketch https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/packages/sketch/tests/fixtures/stacks.sketch
+          fig https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/public/demo.fig
+          fig https://raw.githubusercontent.com/open-pencil/open-pencil/HEAD/tests/fixtures/circle-text.fig
+          mogrt https://raw.githubusercontent.com/Alex25820/Universal-Timer/HEAD/UniversalTimer.mogrt
+          ai https://raw.githubusercontent.com/cncf/artwork/HEAD/archived/servicemeshperformance/social/smp-tag-linkedin.ai
+          ai https://raw.githubusercontent.com/cncf/artwork/HEAD/archived/tag-environmental-sustainability/WG%20Green%20Reviews/CNCF-TAG-ENV-WG-Green-Reviews-Logo-Master-2024.ai
+          ai https://raw.githubusercontent.com/cncf/artwork/HEAD/other/kubecon-cloudnativecon/2022-na/Graphics/KubeConNA22_ThemeMaster.ai
+          eps https://raw.githubusercontent.com/cncf/artwork/HEAD/projects/kai-scheduler/horizontal/print/kai-scheduler-horizontal-black.eps
+          eps https://raw.githubusercontent.com/cncf/artwork/HEAD/projects/kai-scheduler/horizontal/print/kai-scheduler-horizontal-color-negative.eps
+          eps https://raw.githubusercontent.com/cncf/artwork/HEAD/projects/kai-scheduler/horizontal/print/kai-scheduler-horizontal-color-positive.eps
+          idml https://raw.githubusercontent.com/Starou/SimpleIDML/HEAD/tests/regressiontests/IDML/2articles-0photo.idml
+          indd https://raw.githubusercontent.com/Starou/SimpleIDML/HEAD/tests/regressiontests/IDML/2articles-0photo.indd
+          idml https://raw.githubusercontent.com/Starou/SimpleIDML/HEAD/tests/regressiontests/IDML/2articles-1photo-elts-same-layer.idml
+          indd https://raw.githubusercontent.com/Starou/SimpleIDML/HEAD/tests/regressiontests/IDML/2articles-1photo-elts-same-layer.indd
+          dwg https://raw.githubusercontent.com/LibreDWG/libredwg/HEAD/test/test-data/2000/Arc.dwg
+          dwg https://raw.githubusercontent.com/LibreDWG/libredwg/HEAD/test/test-data/2000/Cone.dwg
+          EOF
+          cat > look.swift <<'EOF'
+          import Foundation
+          import QuickLookThumbnailing
+          let dir = "/tmp/look/f"
+          let names = try! FileManager.default.contentsOfDirectory(atPath: dir).sorted()
+          let g = DispatchGroup(); let lock = NSLock(); var out: [String: String] = [:]
+          for n in names {
+            g.enter()
+            let q = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: dir + "/" + n), size: CGSize(width: 512, height: 512), scale: 1, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: q) { t, _ in
+              lock.lock(); out[n] = t.map { "\($0.cgImage.width)x\($0.cgImage.height)" } ?? "X"; lock.unlock(); g.leave()
+            }
+          }
+          _ = g.wait(timeout: .now() + 90)
+          lock.lock(); for n in names { print("LOOK", n, out[n] ?? "timeout") }
+          EOF
+          sw_vers -productVersion
+          awk '{printf "%s %03d.%s\n", $2, NR, $1}' list.txt | xargs -P 16 -n 2 sh -c 'curl -sfL --max-time 30 -o "f/$1" "$0" || true'
+          ls f | wc -l; swift look.swift
