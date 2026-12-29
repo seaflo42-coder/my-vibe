@@ -26,7 +26,7 @@ window.MOVEVIEW = ({ h, icon, fmt, nf, api, modal, sendToTrash, failedByReason, 
         L.ok.some((p) => /\/Library\/(Mobile Documents|CloudStorage)\//.test(p)) && h('span', { class: 'warnline' }, '클라우드에 있는 항목이라 다른 기기에서도 사라져요.')];
       mid = h('div', { class: 'mvlist', role: 'radiogroup', 'aria-label': '옮길 디스크' }, L.disks.map((d, i) => h('button', { class: 'mvdisk', 'data-mv': `d${i}`, role: 'radio', 'aria-checked': String(m.pick === d.path), disabled: !!d.why, onclick: () => { m.pick = d.path; paint(); } },
         h('span', { class: 'tile ghost' }, icon('disk')),
-        h('span', { class: 'text' }, h('span', { class: 't' }, d.name), h('span', { class: 'd num' + (d.why ? ' off' : '') }, d.why ? `${d.why} · 남은 공간 ${fmt(d.free)}` : `남은 공간 ${fmt(d.free)} · 전체 ${fmt(d.total)}`)),
+        h('span', { class: 'text' }, h('span', { class: 't' }, d.name), h('span', { class: 'd num' + (d.why ? ' off' : '') }, d.why ? (d.free < L.size + 50e6 ? `남은 공간이 ${fmt(d.free)}뿐이라 담을 수 없어요` : d.why) : `남은 공간 ${fmt(d.free)} · 전체 ${fmt(d.total)}`)),
         h('span', { class: 'tick' }, m.pick === d.path && icon('check')))));
       btns = [btn('close', '취소', close), btn('go', '옮기기 시작', start, m.pick ? 'primary' : '', !m.pick)];
     } else {
