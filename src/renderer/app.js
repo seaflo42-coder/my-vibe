@@ -368,13 +368,34 @@
     });
     if (ok) await sendToTrash([...sel.keys()]);
   }
+  /** 고른 것을 지우지 않고 다른 디스크로 옮긴다 */
+  async function moveSelected() {
+    if (S.busy || !S.selected.size) return;
+    const paths = [...S.selected.keys()];
+    await MOVE.open(paths, { repo: paths.filter((p) => REPO.has(p)).length });
+  }
+  async function moveInFolder(whole) {
+    const f = FO;
+    if (!f || S.busy || $('modalRoot').lastElementChild !== f.root) return;
+    const paths = whole ? [f.path] : [...f.picked];
+    if (!paths.length || (whole && f.reason)) return;
+    const x = await api.folderExamine(paths).catch(() => null); // 폴더 화면의 삭제 규칙을 똑같이 거친다
+    if (FO !== f || !x) return;
+    if (!x.ok.length) { await modal({ glyph: 'shield', title: '옮길 수 없는 항목이에요', body: `${x.blocked[0] ? x.blocked[0].reason : '다시 열어 확인해 주세요'}.`, confirm: '확인', cancel: null }); return; }
+    const did = await MOVE.open(x.ok.map((o) => o.path), { folder: true, repo: x.repo });
+    if (!did || FO !== f) return;
+    if (whole && did.gone.includes(f.path)) { closeFolder(); return; }
+    const { sort } = f;
+    if (await openFolder(f.path)) { f.sort = sort; } else closeFolder();
+  }
   /** 확인을 받은 항목들을 휴지통으로 옮기고, 목록을 고치고, 결과를 알린다. 보던 화면은 그대로 둔다 */
-  async function sendToTrash(paths, opts) {
+  async function sendToTrash(paths, opts, job = () => api.trash(paths, opts)) {
+    const quiet = !!(opts && opts.quiet); // 다른 디스크로 옮길 때: 결과는 그쪽 창에서 알린다
     S.busy = true; S.moving = null; renderBar();
     const freeBefore = S.disk.free;
     let res;
     try {
-      res = await api.trash(paths, opts);
+      res = await job();
     } catch {
       res = { trashed: [], failed: [], freed: 0, crashed: true };
     }
@@ -396,6 +417,7 @@
     }
     render();
     backToPlace(place);
+    if (quiet) { if (!stay) $('main').scrollTop = 0; return res; }
     if (stay) toast(`${nf.format(res.trashed.length)}개 항목을 휴지통으로 옮겼어요 (${fmt(res.freed)}).${gone.length ? ` 이미 없어진 ${nf.format(gone.length)}개는 목록에서 뺐어요.` : ''} 휴지통을 비우면 공간이 확보돼요.`, { label: '휴지통 비우기', run: emptyTrash });
     else $('main').scrollTop = 0;
     if (gone.length && !(stay && res.trashed.length)) toast(res.trashed.length ? `이미 없어진 ${nf.format(gone.length)}개는 목록에서 뺐어요.` : `고른 ${nf.format(gone.length)}개는 이미 없어진 파일이라 목록에서 뺐어요.`);
@@ -1360,6 +1382,7 @@
         pickBtn('fo-clear', '선택 해제', { off: S.busy || !n, run: () => { f.picked.clear(); paintFolder(); } }),
         h('span', { class: 'grow' }),
         h('div', { class: 'info num' + (n ? '' : ' none'), 'aria-live': 'polite' }, h('b', {}, n ? `${nf.format(n)}개 선택` : '고른 항목 없음'), n > 0 && h('span', {}, fmt(pickedSize))),
+        h('button', { class: 'btn small', id: 'folderMoveBtn', 'data-cmd': 'fo-move', disabled: !n || S.busy, title: '지우지 않고, 고른 항목을 외장 디스크로 옮겨요', onclick: () => moveInFolder() }, icon('moveout'), '다른 디스크로'),
         h('button', { class: 'btn small' + (n ? ' primary' : ''), id: 'folderPickBtn', 'data-cmd': 'fo-trash', disabled: !n || S.busy, onclick: () => trashInFolder() }, icon('trash'), S.busy ? '옮기는 중…' : '휴지통으로 이동')),
       h('div', { class: 'sheet-list' }, cards && rows.length ? h('div', { class: 'pgrid' }, rows) : rows, !rows.length && h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, !finding ? '이 폴더는 비어 있어요' : SEEK.sheet.busy ? '안쪽 폴더까지 찾고 있어요' : `"${f.q.trim()}"에 맞는 이름이 이 폴더 안에 없어요`))),
         extra > 0 && all.length <= f.shown && h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(extra)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`),
@@ -1369,6 +1392,7 @@
       h('div', { class: 'sheet-foot' },
         h('button', { class: 'btn', onclick: () => api.reveal(f.path) }, icon('leave'), 'Finder에서 보기'),
         h('div', { class: 'why' + (f.note ? ' said' : f.repo && !f.reason ? ' warnt' : ''), role: 'status' }, f.note || f.reason || (f.repo ? '작업 중인 프로젝트 폴더예요. 지우면 프로젝트가 망가질 수 있어요.' : '')),
+        h('button', { class: 'btn', id: 'folderMoveAllBtn', 'data-cmd': 'fo-moveall', disabled: !!f.reason || S.busy, title: f.reason || '이 폴더를 통째로 외장 디스크로 옮겨요', onclick: () => moveInFolder(true) }, icon('moveout'), '폴더 전체를 다른 디스크로'),
         h('button', { class: 'btn', id: 'folderAllBtn', 'data-cmd': 'fo-whole', disabled: !!f.reason || S.busy, title: f.reason || '이 폴더와 안에 든 것을 모두 휴지통으로 옮겨요', onclick: () => trashInFolder(true) }, icon('trash'), '폴더 전체를 휴지통으로')));
     // 검색 칸이 든 맨 윗줄은 그대로 두고 (치던 글자와 커서가 지워지지 않게) 나머지만 바꾼다
     const was = f.root.querySelector('.sheet');
@@ -1785,6 +1809,7 @@
       h('div', { class: 'info num' + (n ? '' : ' none'), 'aria-live': 'polite' }, h('b', {}, n ? `${nf.format(n)}개 선택` : '고른 항목 없음'),
         n > 0 && h('span', {}, gain.shared ? `실제 확보 약 ${fmt(gain.real)}` : fmt(gain.real)),
         away > 0 && h('span', { class: 'away', title: '다른 탭에서 고른 것이거나, 검색 · 필터 때문에 지금 목록에 나오지 않는 것이에요. 휴지통으로 이동을 누르면 함께 옮겨져요.' }, `이 목록에 없는 ${nf.format(away)}개 포함`)),
+      h('button', { class: 'btn small', id: 'moveBtn', 'data-cmd': 'move', disabled: !n || S.busy, title: '지우지 않고, 고른 항목을 모두 외장 디스크로 옮겨요', 'aria-label': '다른 디스크로 옮기기', onclick: moveSelected }, icon('moveout'), h('span', { class: 'long' }, '다른 디스크로')),
       trashBtn('small'));
   }
   const nothing = (n) => { if (!n) toast('지금 조건에서는 자동으로 고를 것이 없어요. 필요하면 하나씩 눌러 고르세요.'); };
@@ -2844,6 +2869,9 @@
     for (const b of document.querySelectorAll('#main .g-trash')) b.disabled = S.busy || b.dataset.n === '0';
   }
   function render() { renderSide(); renderMain(); }
+
+  // ---------- 다른 디스크로 옮기기 (moveout.js) ----------
+  const MOVE = window.MOVEVIEW({ h, icon, fmt, nf, api, modal, sendToTrash, failedByReason, emptyTrash });
 
   // ---------- 전체 지도 (map.js) ----------
   const MAP = window.MAPVIEW({

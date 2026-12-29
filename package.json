@@ -44,6 +44,7 @@
         "NSDesktopFolderUsageDescription": "바탕화면의 중복 파일과 정리할 파일을 찾기 위해 필요해요.",
         "NSDocumentsFolderUsageDescription": "문서 폴더의 중복 파일과 정리할 파일을 찾기 위해 필요해요.",
         "NSDownloadsFolderUsageDescription": "다운로드 폴더의 중복 파일과 정리할 파일을 찾기 위해 필요해요.",
+        "NSRemovableVolumesUsageDescription": "고른 파일을 외장 디스크로 옮기기 위해 필요해요.",
         "NSAppleEventsUsageDescription": "휴지통을 비우기 위해 Finder에 요청해요."
       }
     },

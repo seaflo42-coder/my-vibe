@@ -903,3 +903,39 @@ test('늘어난 곳: 폴더 크기를 적어 두었다가, 늘어난 까닭이 �
   assert.ok(tree.find(map.kinds, '/h/Library/Containers/com.kakao').exact); assert.ok(!tree.find(map.kinds, '/h/Library/Containers/com.kakao/x').exact); assert.strictEqual(tree.find(map.kinds, '/nope'), null);
   assert.deepStrictEqual(tree.follow(map.kinds, ['files', '/h/Downloads', '자료']).map((x) => x.path), [null, '/h/Downloads', '/h/Downloads/자료']);
 });
+
+test('외장 디스크로 옮기기: 똑같이 복사된 것만 돌려주고, 원본과 이미 있는 파일은 건드리지 않는다', async () => {
+  const { moveOut, FOLDER, TEMP } = require('../src/core/moveout'); const { judgeDisk } = require('../src/core/volumes');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mv-'))); const home = path.join(top, 'home'); const vol = { path: path.join(top, 'T7') }; fs.mkdirSync(vol.path, { recursive: true });
+  const put = (p, data) => { const f = path.join(home, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); return f; };
+  const big = require('crypto').randomBytes(9 * MB); const mov = put('Downloads/촬영/a.mov', big); put('Downloads/촬영/안/b.txt', '메모'); put('Downloads/촬영/.숨김', 'x'); put('Downloads/촬영/빈 파일', ''); fs.mkdirSync(path.join(home, 'Downloads/촬영/빈 폴더')); fs.symlinkSync('a.mov', path.join(home, 'Downloads/촬영/바로가기'));
+  const zip = put('Documents/백업.zip', 'zip!'); const said = [];
+  // 같은 이름이 이미 있으면 덮어쓰지 않고 번호를 붙인다
+  fs.mkdirSync(path.join(vol.path, FOLDER, 'Documents'), { recursive: true }); fs.writeFileSync(path.join(vol.path, FOLDER, 'Documents/백업.zip'), '예전 것');
+  const dir = path.join(home, 'Downloads/촬영');
+  const r = await moveOut([dir, zip, path.join(home, '없음')], { home, vol, onProgress: (p) => said.push(p) });
+  assert.deepStrictEqual(r.done.map((d) => path.relative(vol.path, d.to)), [`${FOLDER}/Downloads/촬영`, `${FOLDER}/Documents/백업 2.zip`]); assert.deepStrictEqual(r.failed.map((f) => f.reason), ['이미 없어졌어요']);
+  assert.ok(fs.readFileSync(path.join(r.done[0].to, 'a.mov')).equals(big)); assert.strictEqual(fs.readFileSync(path.join(r.done[0].to, '안/b.txt'), 'utf8'), '메모'); assert.strictEqual(fs.readlinkSync(path.join(r.done[0].to, '바로가기')), 'a.mov');
+  assert.ok(fs.existsSync(path.join(r.done[0].to, '빈 폴더')) && fs.existsSync(path.join(r.done[0].to, '.숨김'))); assert.strictEqual(r.done[0].files, 4);
+  assert.strictEqual(fs.readFileSync(path.join(vol.path, FOLDER, 'Documents/백업.zip'), 'utf8'), '예전 것'); assert.ok(fs.existsSync(mov) && fs.existsSync(zip), '원본은 그대로');
+  assert.deepStrictEqual([...new Set(said.map((s) => s.step))], ['count', 'copy', 'check']); assert.ok(said.every((s, i) => !i || s.part >= said[i - 1].part), '진행 막대가 뒤로 가지 않는다');
+  assert.ok(!fs.existsSync(path.join(vol.path, FOLDER, TEMP)));
+  // 복사가 잘못되면(한 글자만 달라도) 옮긴 것으로 치지 않고, 만들다 만 것도 치운다
+  const spoil = async (from, to) => { fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true }); const f = path.join(to, 'a.mov'); const h = fs.openSync(f, 'r+'); fs.writeSync(h, Buffer.from([big[8 * MB] ^ 1]), 0, 1, 8 * MB); fs.closeSync(h); };
+  const bad = await moveOut([dir], { home, vol, copy: spoil }); assert.deepStrictEqual([bad.done.length, bad.failed[0].reason], [0, '복사한 것이 원본과 달라서 원본을 그대로 뒀어요']);
+  const lost = await moveOut([dir], { home, vol, copy: async (from, to) => { fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true }); fs.rmSync(path.join(to, '안/b.txt')); } }); assert.strictEqual(lost.done.length, 0);
+  const moved = await moveOut([zip], { home, vol, copy: async (from, to) => { fs.copyFileSync(from, to); fs.appendFileSync(from, '바뀜'); } }); assert.strictEqual(moved.done.length, 0, '복사하는 사이 바뀐 파일');
+  assert.ok(!fs.existsSync(path.join(vol.path, FOLDER, TEMP)));
+  // 중단하면 끝낸 것만 돌려준다
+  const ctl = new AbortController(); const cut = await moveOut([zip, dir], { home, vol, signal: ctl.signal, copy: async (from, to) => { if (from === dir) { ctl.abort(); } fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true }); } });
+  assert.deepStrictEqual([cut.stopped, cut.done.map((d) => d.from)], [true, [zip]]); assert.ok(!fs.existsSync(path.join(vol.path, FOLDER, TEMP)));
+  // 담을 수 없는 디스크 · 클라우드에만 있는 파일
+  const huge = path.join(home, 'Movies/긴 영상.mov'); fs.mkdirSync(path.dirname(huge)); fs.closeSync(fs.openSync(huge, 'w')); fs.truncateSync(huge, 5e9);
+  assert.match((await moveOut([huge], { home, vol })).failed[0].reason, /클라우드/);
+  // 어떤 디스크를 보여줄지
+  const boot = { APFSContainerReference: 'disk3' }; const usb = { MountPoint: '/Volumes/T7', BusProtocol: 'USB', FilesystemType: 'exfat', WritableVolume: true };
+  assert.deepStrictEqual(judgeDisk(usb, { boot }), { fat: false, why: null }); assert.strictEqual(judgeDisk({ ...usb, FilesystemType: 'msdos' }, { boot }).fat, true);
+  assert.match(judgeDisk({ ...usb, FilesystemType: 'ntfs', WritableVolume: false }, { boot }).why, /NTFS/); assert.match(judgeDisk(usb, { boot, backup: true }).why, /타임머신/);
+  for (const x of [{ MountPoint: '/' }, { ...usb, BusProtocol: 'Disk Image' }, { ...usb, APFSContainerReference: 'disk3' }, null]) assert.strictEqual(judgeDisk(x, { boot }), null);
+  fs.rmSync(top, { recursive: true, force: true });
+});

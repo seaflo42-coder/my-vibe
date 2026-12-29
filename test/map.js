@@ -89,7 +89,7 @@ async function checkMap(o) {
   assert.ok((await page.locator('.maplist .mrow').first().innerText()).includes('내 파일 › 다운로드 › 촬영 원본')); await sound('검색');
   await page.fill('#searchInput', '없는이름'); await page.waitForSelector('.empty:has-text("찾는 항목이 없어요")'); await page.click('.empty .btn');
   await page.click('.crumbs button >> nth=0');
-  for (const w of [900, 1700]) { await app.evaluate(({ BrowserWindow }, x) => BrowserWindow.getAllWindows()[0].setContentSize(x, 800), w); await settle(300); await new Promise((ok) => setTimeout(ok, 150)); await sound(`너비 ${w}`); await enter('내 파일'); await sound(`너비 ${w} 안쪽`); await shot(`22-map-${w}`); await page.click('.crumbs button >> nth=0'); }
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: w < 1000 ? 640 : 900 }); await settle(300); await sound(`너비 ${w}`); await enter('내 파일'); await sound(`너비 ${w} 안쪽`); await shot(`22-map-${w}`); await page.click('.crumbs button >> nth=0'); }
 
   // 6. 껐다 켜면 지난번에 잰 지도가 바로 나온다. 다시 재면 그 사이 늘어난 곳을 짚어 준다
   await new Promise((ok) => setTimeout(ok, 1800)); // 저장이 끝나기를 기다린다

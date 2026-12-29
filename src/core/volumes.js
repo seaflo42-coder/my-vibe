@@ -41,4 +41,16 @@ function parseVolumes(infoXml, listXml) {
     return { n, t, w, i: 1, s: Number(v.CapacityInUse) || 0 };
   });
 }
-module.exports = { parseVolumes, readPlist };
+/**
+ * 연결된 디스크 하나를 옮길 곳으로 쓸 수 있는지. diskutil info의 내용으로 가린다.
+ * @returns {null|{fat: boolean, why: string|null}} null이면 목록에도 넣지 않는다
+ */
+function judgeDisk(info, { boot = {}, backup = false }) {
+  if (!info || !info.MountPoint || info.MountPoint === '/' || info.BusProtocol === 'Disk Image') return null;
+  // 같은 디스크를 나눠 쓰는 볼륨으로 옮기면 이 맥의 공간이 늘지 않는다
+  if (info.APFSContainerReference && info.APFSContainerReference === boot.APFSContainerReference) return null;
+  const type = String(info.FilesystemType || '');
+  const why = backup ? '타임머신 백업 디스크라서 쓰지 않아요' : info.WritableVolume === false || info.Writable === false ? (type === 'ntfs' ? '맥에서 읽기만 되는 디스크예요 (NTFS 형식)' : '읽기만 되는 디스크예요') : null;
+  return { fat: type === 'msdos', why };
+}
+module.exports = { parseVolumes, readPlist, judgeDisk };

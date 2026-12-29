@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net, powerSaveBlocker } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -226,9 +226,12 @@ async function moveToTrash(paths, onProgress) {
   return { trashed, failed, needsPermission };
 }
 
-ipcMain.handle('files:trash', async (_e, paths, opts) => {
+/** 지워도 되는 것만 거른다. 옮기기(원본을 치우는 일)도 같은 규칙을 쓴다 */
+const checkPaths = (paths, opts) => validateDeletion(paths, { home: HOME, ...lastScan, wholeOk: opts && opts.folder ? folderAsked : undefined });
+ipcMain.handle('files:trash', (_e, paths, opts) => trashChecked(paths, opts));
+async function trashChecked(paths, opts) {
   if (!Array.isArray(paths)) return { trashed: [], failed: [], freed: 0 };
-  const { ok, rejected } = await validateDeletion(paths, { home: HOME, ...lastScan, wholeOk: opts && opts.folder ? folderAsked : undefined });
+  const { ok, rejected } = await checkPaths(paths, opts);
   const moved = await moveToTrash(ok, (done, total) => send('trash:progress', { done, total }));
   const trashed = [...moved.trashed];
   // 옮기지 못했다고 나왔지만 실제로는 자리에 없는 파일은 옮겨진 것으로 본다 (Finder가 늦게 답한 경우)
@@ -275,7 +278,7 @@ ipcMain.handle('files:trash', async (_e, paths, opts) => {
     dropPhotos(goneNow);
   }
   return { trashed, failed, freed, needsPermission, gone, shrunk: [...shrunk].map(([p, size]) => ({ path: p, size })) };
-});
+}
 
 // ---------- 폴더 열어 보기 ----------
 /** 지워도 된다고 확인된 폴더(정리 추천에 나온 것 등)이거나 그 안에 있는지 */
@@ -995,6 +998,11 @@ async function appNames() {
   return new Map(infos.filter((x) => x.id).map((x) => [x.id, x.name]));
 }
 const diskMap = require('./map')({ ipcMain, send, HOME, DATA_DIR, run, listApps: appNames });
+const mover = require('./moveout')({
+  ipcMain, send, HOME, run, shell, check: checkPaths, trash: trashChecked,
+  awake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => powerSaveBlocker.stop(id); },
+});
+app.on('before-quit', () => mover.stop());
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
 

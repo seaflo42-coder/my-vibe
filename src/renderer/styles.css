@@ -702,3 +702,24 @@ span.chev { width: 16px; flex: none; }
 #mapProg { padding: 0 12px 14px; }
 .cmdrow.pick .ibtn { flex: none; }
 @media (max-width: 1000px) { .mbar { width: 72px; } }
+
+/* ---------- 다른 디스크로 옮기기 ---------- */
+.modal.mv { width: 460px; }
+.modal.mv h2 { text-wrap: balance; }
+.mvlist { margin-top: 16px; padding: 4px; max-height: 236px; overflow-y: auto; text-align: left; background: var(--recess); border-radius: 18px; }
+.mvdisk { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 9px 12px; border-radius: 14px; text-align: left; color: inherit; background: none; border: 0; font: inherit; }
+.mvdisk:hover:not(:disabled) { background: rgba(255,255,255,.07); }
+.mvdisk[aria-checked="true"] { background: rgba(255,255,255,.12); }
+.mvdisk .text { flex: 1; min-width: 0; }
+.mvdisk .t, .mvdisk .d { display: block; }
+.mvdisk .t { font: var(--t-headline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvdisk .d { font: var(--t-caption); color: var(--label2); margin-top: 1px; }
+.mvdisk:disabled .t, .mvdisk:disabled .tile { opacity: .5; }
+.mvdisk .tick { flex: none; width: 18px; height: 18px; }
+.mvdisk .tick svg { width: 18px; height: 18px; }
+.mvname { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvprog { margin-top: 16px; }
+.mvnum { display: flex; justify-content: space-between; min-height: 18px; margin-top: 8px; font: var(--t-caption); color: var(--label2); }
+.mvprog .foot { margin-top: 12px; }
+/* 창이 좁으면 고른 개수 표시가 길어져도 버튼이 밀리지 않게 아이콘만 남긴다 */
+@media (max-width: 1000px) { #moveBtn .long { display: none; } #moveBtn { padding: 0 11px; } }
