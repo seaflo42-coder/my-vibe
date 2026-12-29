@@ -802,7 +802,12 @@ async function checkTabs({ page, home, shot, settle, only }) {
     const bright = await page.locator('.typelist .pcard', { hasText: n }).first().locator('.thumb img').evaluate((i) => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(i, 0, 0, 8, 8); return Math.max(...c.getImageData(0, 0, 8, 8).data.filter((_v, k) => k % 4 !== 3)); });
     assert.ok(bright > 80, `${n}: 까만 장면이 아님 (${bright})`);
   }
-  console.log(`아이폰 방식(HEVC) mkv의 장면: ${await page.locator('.typelist .pcard', { hasText: '아이폰 촬영본' }).locator('.thumb img').evaluate((i) => i.naturalWidth > 200).catch(() => false)}`);
+  // 아이폰 방식은 맥의 해독 장치가 있어야 나온다. 화면 밖이면 그림을 부탁하지 않으므로, 보이는 곳으로 옮긴 뒤 상태를 적어 둔다
+  const phone = page.locator('.typelist .pcard', { hasText: '아이폰 촬영본' });
+  const early = await phone.evaluate((e) => { const b = e.getBoundingClientRect(); return `${b.top > 0 && b.bottom < innerHeight ? '화면 안' : '화면 밖'} · 그림 ${e.querySelectorAll('.thumb img').length}개`; });
+  await phone.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const seen = await phone.locator('.thumb img').evaluate((i) => new Promise((ok) => { const t0 = Date.now(); const look = () => (i.naturalWidth > 200 ? ok(true) : Date.now() - t0 > 15000 ? ok(false) : setTimeout(look, 100)); look(); }), null, { timeout: 5000 }).catch(() => false);
+  console.log(`아이폰 방식(HEVC) mkv의 장면: ${seen} (옮기기 전: ${early})`);
   await page.locator('.typelist .pcard').first().evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await settle(600);
   await shot('t9-video-cards');
