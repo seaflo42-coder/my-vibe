@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net, powerSaveBlocker, powerMonitor, Tray, Notification } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -66,6 +66,13 @@ function createWindow() {
   // 앱 안에서 외부 페이지로 이동하거나 새 창을 여는 일은 막는다
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // 다른 디스크로 옮기는 중에 닫으려 하면 먼저 묻는다
+  win.on('close', (e) => {
+    if (!mover.busy || !win) return;
+    e.preventDefault();
+    dialog.showMessageBox(win, { type: 'warning', message: '파일을 옮기는 중이에요', detail: '지금 닫으면 옮기기를 중단해요. 아직 옮기지 않은 원본은 그대로 남아요.', buttons: ['계속 옮기기', '중단하고 닫기'], defaultId: 0, cancelId: 0 })
+      .then((r) => { if (r.response === 1) { mover.stop(); if (win) win.destroy(); } });
+  });
   win.on('closed', () => { win = null; video.quit(); }); // 장면을 뽑는 숨은 창이 남아 앱이 꺼지지 않는 일이 없게
 }
 
@@ -1002,7 +1009,15 @@ const mover = require('./moveout')({
   ipcMain, send, HOME, run, shell, check: checkPaths, trash: trashChecked,
   awake: () => { const id = powerSaveBlocker.start('prevent-app-suspension'); return () => powerSaveBlocker.stop(id); },
 });
-app.on('before-quit', () => mover.stop());
+app.on('will-quit', () => mover.stop());
+/** 말끔 창을 앞으로 가져오고, view가 있으면 그 화면으로 간다 */
+function showWindow(view) {
+  if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); if (view) send('app:go', view); return; }
+  createWindow();
+  if (IS_MAC) { app.dock.show(); app.focus({ steal: true }); }
+  if (view) win.webContents.once('did-finish-load', () => send('app:go', view));
+}
+const watch = require('./watch')({ app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, DATA_DIR, diskMap, show: showWindow, hasWindow: () => !!win, openSettings: (u) => { if (IS_MAC) shell.openExternal(u); } });
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
 
@@ -1065,8 +1080,14 @@ app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'; // 유리 위의 밝은 글자가 항상 잘 보이도록 어두운 재질로 고정
   buildMenu();
   video.start();
-  createWindow();
+  watch.begin();
+  // 맥을 켤 때 함께 시작했으면 창을 띄우지 않고 메뉴 막대에서만 지켜본다
+  if (IS_MAC && watch.on && app.getLoginItemSettings().wasOpenedAtLogin) app.dock.hide(); else createWindow();
   if (IS_MAC) systemPreferences.on('accent-color-changed', () => send('app:accent-changed', accentHex()));
-  app.on('activate', () => { if (!win) createWindow(); });
+  app.on('activate', () => { if (!win) showWindow(null); });
 });
-app.on('window-all-closed', () => { stopWorker(); photos.run++; app.quit(); });
+app.on('window-all-closed', () => {
+  stopWorker(); photos.run++;
+  if (!watch.on) { app.quit(); return; }
+  if (IS_MAC) app.dock.hide(); // 메뉴 막대에만 남는다
+});

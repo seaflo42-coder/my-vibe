@@ -939,3 +939,46 @@ test('외장 디스크로 옮기기: 똑같이 복사된 것만 돌려주고, �
   for (const x of [{ MountPoint: '/' }, { ...usb, BusProtocol: 'Disk Image' }, { ...usb, APFSContainerReference: 'disk3' }, null]) assert.strictEqual(judgeDisk(x, { boot }), null);
   fs.rmSync(top, { recursive: true, force: true });
 });
+
+test('메뉴 막대에서 지켜보기: 모자라지면 한 번, 절반으로 줄면 또 한 번만 알리고, 메뉴에는 지우는 버튼이 없다', () => {
+  const w = require('../src/core/watch'); const G = 1e9; let s = { at: 20, told: null };
+  const feed = (gb) => { const r = w.judge(s, gb * G); s = { ...s, told: r.told }; return [r.low, r.tell]; };
+  assert.deepStrictEqual([58, 19, 18, 12, 21, 19.5, 9, 8, 23, 19].map(feed), [[false, false], [true, true], [true, false], [true, false], [false, false], [true, false], [true, true], [true, false], [false, false], [true, true]]);
+  assert.deepStrictEqual([58.4e9, 9.97e9, 9.42e9, 512e6, 0, 1.24e12].map(w.short), ['58GB', '10GB', '9.4GB', '512MB', '0MB', '1.2TB']);
+  assert.strictEqual(w.title({ free: 58e9, total: 926e9 }), '58GB'); assert.strictEqual(w.title({ free: 8e9, total: 926e9, low: true }), '8.0GB 부족'); assert.strictEqual(w.title({ total: 0 }), '');
+  const list = w.menu({ free: 8e9, total: 926e9, low: true, at: 20, grew: { day: '지난주', diff: 12.2e9, name: '카카오톡' } }); const words = list.map((x) => x.label).filter(Boolean);
+  assert.deepStrictEqual(words.slice(0, 3), ['남은 공간 8.0GB · 전체 926GB', '공간이 부족해요 · 정리하러 가기', '지난주보다 12GB 늘었어요 · 대부분 카카오톡']);
+  assert.ok(!words.some((x) => /휴지통|지우|삭제|비우/.test(x)), '메뉴에서는 지울 수 없다'); assert.deepStrictEqual(list.find((x) => x.id === 'line').submenu.filter((x) => x.checked).map((x) => x.id), ['at:20']);
+  assert.ok(!w.menu({ free: 58e9, total: 926e9, at: 20, grew: { day: '어제', diff: 2e8 } }).some((x) => /어제/.test(x.label || '')), '조금 늘어난 것은 적지 않는다');
+  assert.deepStrictEqual(w.clean({ on: 'yes', at: 7, told: 'x' }), { on: false, at: 20, told: null }); assert.deepStrictEqual(w.clean({ on: true, at: 50, told: 5 }), { on: true, at: 50, told: 5 });
+});
+
+test('진짜 맥의 디스크 정보를 읽는다', { skip: process.platform !== 'darwin' }, () => {
+  const { execFileSync } = require('child_process'); const { readPlist, parseVolumes, judgeDisk } = require('../src/core/volumes'); const du = (...a) => execFileSync('/usr/sbin/diskutil', a, { encoding: 'utf8', maxBuffer: 1 << 26 });
+  const xml = du('info', '-plist', '/System/Volumes/Data'); const boot = readPlist(xml); const list = parseVolumes(xml, du('apfs', 'list', '-plist'));
+  console.log('맥의 다른 칸:', list.map((v) => `${v.t} ${(v.s / 1e9).toFixed(1)}GB`).join(' · ')); assert.ok(boot.APFSContainerReference && list.some((v) => v.n === 'macos' && v.s > 1e9));
+  assert.strictEqual(judgeDisk(boot, { boot }), null, '이 맥의 디스크로는 옮기지 않는다');
+  // 진짜 외장 디스크와 같은 형식의 디스크 이미지를 붙여, 읽어 오는 항목의 이름이 맞는지 본다
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-')); const at = path.join(dir, 'm');
+  for (const [fs_, fat] of [['ExFAT', false], ['MS-DOS FAT32', true]]) {
+    const img = path.join(dir, `${fat}.dmg`); execFileSync('/usr/bin/hdiutil', ['create', '-size', '80m', '-fs', fs_, '-volname', 'TESTVOL', img]); fs.mkdirSync(at, { recursive: true }); execFileSync('/usr/bin/hdiutil', ['attach', img, '-mountpoint', at, '-nobrowse']);
+    try {
+      const info = readPlist(du('info', '-plist', at)); console.log(fs_, info.FilesystemType, info.BusProtocol, info.WritableVolume, info.MountPoint); assert.strictEqual(judgeDisk(info, { boot }), null, '설치 파일(디스크 이미지)은 목록에 넣지 않는다');
+      assert.deepStrictEqual(judgeDisk({ ...info, BusProtocol: 'USB' }, { boot }), { fat, why: null });
+    } finally { execFileSync('/usr/bin/hdiutil', ['detach', at, '-force']); }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('진짜 맥에서 ExFAT 디스크로 옮겨도 내용이 똑같다', { skip: process.platform !== 'darwin' }, async () => {
+  const { execFileSync } = require('child_process'); const { moveOut, FOLDER } = require('../src/core/moveout'); const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mvx-'))); const img = path.join(dir, 'x.dmg'); const at = path.join(dir, 'vol'); const home = path.join(dir, 'home');
+  fs.mkdirSync(at); fs.mkdirSync(path.join(home, 'Movies/촬영 🎬/안'), { recursive: true }); const data = require('crypto').randomBytes(20 * MB); fs.writeFileSync(path.join(home, 'Movies/촬영 🎬/원본.mov'), data); fs.writeFileSync(path.join(home, 'Movies/촬영 🎬/안/메모.txt'), '메모');
+  execFileSync('/usr/bin/xattr', ['-w', 'com.apple.metadata:kMDItemFinderComment', '꼬리표', path.join(home, 'Movies/촬영 🎬/원본.mov')]);
+  execFileSync('/usr/bin/hdiutil', ['create', '-size', '200m', '-fs', 'ExFAT', '-volname', 'TESTX', img]); execFileSync('/usr/bin/hdiutil', ['attach', img, '-mountpoint', at, '-nobrowse']);
+  try {
+    const r = await moveOut([path.join(home, 'Movies/촬영 🎬')], { home, vol: { path: at } }); assert.deepStrictEqual(r.failed, []); assert.strictEqual(r.done.length, 1);
+    assert.ok(fs.readFileSync(path.join(at, FOLDER, 'Movies/촬영 🎬/원본.mov')).equals(data)); assert.ok(fs.existsSync(path.join(home, 'Movies/촬영 🎬/원본.mov')));
+    const full = path.join(home, 'Movies/큰 것.bin'); fs.writeFileSync(full, require('crypto').randomBytes(190 * MB)); const over = await moveOut([full], { home, vol: { path: at } }); assert.strictEqual(over.done.length, 0); assert.match(over.failed[0].reason, /모자라요/);
+  } finally { execFileSync('/usr/bin/hdiutil', ['detach', at, '-force']); }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

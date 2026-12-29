@@ -878,7 +878,23 @@
             h('button', { 'aria-pressed': String(S.minDupSize === v), onclick: () => { S.minDupSize = v; renderMain(); } }, l))))),
       h('p', { class: 'foot' }, '시스템 파일, 앱, 사진 보관함, 숨김 폴더는 검사하지도 지우지도 않아요.'));
     }
+    if (!S.scanning) out.push(...watchBox());
     return out;
+  }
+  /** 메뉴 막대에서 지켜보기: 켜고 끄기, 알려줄 기준, 자동 시작 */
+  function watchBox() {
+    const w = S.watch; if (!w) return [];
+    const flip = (on, run, id) => h('div', { class: 'seg', id }, [[false, '끄기'], [true, '켜기']].map(([v, l]) => h('button', { 'aria-pressed': String(on === v), onclick: () => { if (on !== v) run(v); } }, l)));
+    const put = (p) => p.then((v) => { if (v) { S.watch = v; if (S.view === 'home') renderMain(); } }).catch(() => {});
+    const cell = (t, d, side, id) => h('div', { class: 'cell', id }, h('div', { class: 'text' }, h('div', { class: 't' }, t), h('div', { class: 'd wrap' }, d)), side);
+    return [h('div', { class: 'caption', id: 'watchHead' }, '지켜보기'),
+      h('div', { class: 'box', id: 'watchBox' },
+        cell('메뉴 막대에서 지켜보기', '창을 닫아도 화면 맨 위에 남은 공간을 보여주고, 모자라면 알려줘요.', flip(w.on, (v) => put(api.watchTurn(v)), 'watchOn')),
+        w.on && cell('알려줄 기준', '남은 공간이 이보다 적어지면 알려줘요.', h('div', { class: 'seg num', id: 'watchAt' }, w.steps.map((n) => h('button', { 'aria-pressed': String(w.at === n), onclick: () => put(api.watchChange({ at: n })) }, `${n}GB`)))),
+        w.on && w.canLogin && cell('맥을 켤 때 함께 시작', w.loginStuck ? '맥이 자동 시작을 받아 주지 않았어요. 로그인 항목 설정에서 + 를 눌러 Malkkeum을 넣어 주세요.' : '창은 띄우지 않고 메뉴 막대에서만 시작해요.',
+          w.loginStuck ? h('button', { class: 'btn small', onclick: () => api.watchSettings('login') }, '로그인 항목 설정 열기') : flip(w.login, (v) => put(api.watchChange({ login: v })), 'watchLogin')),
+        w.on && w.blocked && cell('맥이 알림을 막고 있어요', '알림 설정에서 Malkkeum을 허용해 주세요. 그동안은 메뉴 막대의 숫자 옆에 "부족"이라고 보여드려요.', h('button', { class: 'btn small', onclick: () => api.watchSettings('notice') }, '알림 설정 열기'), 'watchBlocked')),
+      h('p', { class: 'foot' }, '지켜보는 동안 파일을 스스로 지우는 일은 없어요.')];
   }
   async function pickFolders() {
     const picked = await api.pickFolders();
@@ -2879,6 +2895,12 @@
     matches: (name, label) => window.FILTER.has(window.FILTER.norm(`${name} ${label}`), words()),
     clearQuery: (all) => { setQuery(''); if (all) openSearch(false); }, top: () => { $('main').scrollTop = 0; },
   });
+
+  // ---------- 메뉴 막대에서 지켜보기 ----------
+  if (api.watchState) api.watchState().then((v) => { S.watch = v; if (S.view === 'home') renderMain(); }).catch(() => {});
+  if (api.onWatchChanged) api.onWatchChanged((v) => { S.watch = v; if (S.view === 'home' && !S.scanning) renderMain(); });
+  // 메뉴 막대나 알림을 눌러 들어온 화면. 아직 검사한 적이 없으면 저장공간 화면에서 시작한다
+  if (api.onGo) api.onGo((v) => { if (!$('modalRoot').childElementCount && !S.scanning) go(v === 'reco' && !S.result && !S.restoring ? 'home' : v); });
 
   // ---------- 시작 ----------
   // 맥에서 사용자가 고른 강조색을 그대로 따른다

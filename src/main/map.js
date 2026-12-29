@@ -55,13 +55,15 @@ module.exports = function setup({ ipcMain, send, HOME, DATA_DIR, run, listApps }
     return { ...last, past: before.map((s) => ({ at: s.at, used: s.used })), cmp: first ? growth.compare(last, first) : null };
   }
 
-  async function start() {
-    if (job) return null;
-    const me = job = new AbortController();
+  /** quiet: 메뉴 막대에서 지켜보는 동안 뒤에서 천천히 잰다. 직접 재기를 누르면 그쪽이 우선 */
+  async function start({ quiet = false } = {}) {
+    if (job && !(job.quiet && !quiet)) return null;
+    if (job) job.abort();
+    const me = job = new AbortController(); me.quiet = quiet;
     try {
       const full = await fullAccess(); const before = await disk();
       const [r, vols, names] = await Promise.all([
-        measure({ home: HOME, base: BASE, full, workers: Math.max(2, Math.min(6, os.cpus().length - 2)), signal: me.signal, onProgress: (p) => { if (job === me) send('map:progress', { ...p, used: before.total - before.free }); } }),
+        measure({ home: HOME, base: BASE, full, workers: quiet ? 1 : Math.max(2, Math.min(6, os.cpus().length - 2)), signal: me.signal, onProgress: (p) => { if (job === me && !quiet) send('map:progress', { ...p, used: before.total - before.free }); } }),
         volumes().catch(() => []), listApps().catch(() => new Map())]);
       if (!r || me.signal.aborted) return null;
       const used = before.total - before.free; const sum = r.kinds.reduce((n, x) => n + x.s, 0);
@@ -78,9 +80,18 @@ module.exports = function setup({ ipcMain, send, HOME, DATA_DIR, run, listApps }
       return view();
     } finally { if (job === me) job = null; }
   }
-  ipcMain.handle('map:start', start);
+  ipcMain.handle('map:start', () => start());
   ipcMain.handle('map:cancel', () => { if (job) job.abort(); job = null; return true; });
-  ipcMain.handle('map:load', async () => { last = last || await store.readBlob(DATA_DIR, FILE); await history(); return view(); });
+  const latest = async () => { last = last || await store.readBlob(DATA_DIR, FILE); await history(); return last; };
+  ipcMain.handle('map:load', async () => { await latest(); return view(); });
+  /** 지난번에 잰 것보다 얼마나 늘었는지 한 줄로 (메뉴 막대용). 견줄 것이 없으면 null */
+  async function grew() {
+    if (!(await latest())) return null;
+    const { cmp } = view(); if (!cmp) return null;
+    const days = Math.round((last.at - cmp.at) / 864e5); const d = new Date(cmp.at); const top = cmp.spots[0];
+    const way = top ? tree.follow(last.kinds, top.trail) : []; const node = way.length > 1 ? way[way.length - 1].node : null;
+    return { at: cmp.at, day: days === 7 ? '지난주' : days <= 1 ? '어제' : `${d.getMonth() + 1}월 ${d.getDate()}일`, diff: last.used - cmp.used, name: node && top.g >= (last.used - cmp.used) / 2 ? node.t || node.n : null };
+  }
   ipcMain.handle('map:compare', async (_e, at) => { const s = last && (await history()).find((x) => x.at === at && x.at < last.at); return s ? growth.compare(last, s) : null; });
 
   /** 말끔이 휴지통으로 옮긴 것을 지도에서도 옮긴다. 휴지통에 있는 동안은 공간을 그대로 차지한다 */
@@ -105,5 +116,5 @@ module.exports = function setup({ ipcMain, send, HOME, DATA_DIR, run, listApps }
   }
   /** 화면이 보여준 지도 안의 항목인지 (Finder에서 보기 · 작은 그림을 허락하는 범위) */
   const has = (p) => { const f = last && tree.find(last.kinds, p); return !!f && f.exact; };
-  return { stop: () => { if (job) job.abort(); }, start, moved, emptied, has, busy: () => !!job, last: () => last, disk };
+  return { stop: () => { if (job) job.abort(); }, start, latest, grew, moved, emptied, has, busy: () => !!job, last: () => last, disk };
 };
