@@ -776,3 +776,49 @@ test('폴더 안까지 검색: 깊은 곳까지 찾되, 맞는 폴더는 하나�
   assert.strictEqual(await indexTree(root, { isCancelled: () => true }), null);
   fs2.rmSync(root, { recursive: true, force: true });
 });
+
+test('해독기: 옛날 동영상의 장면과 소리를 풀고, 원하는 곳으로 옮기고, 깨진 파일은 넘어간다', () => {
+  const { openClip, stillOf } = require('../src/main/decoder/clip');
+  const clips = path.join(__dirname, 'clips');
+  for (const f of ['xvid.avi', 'wmv2.wmv', 'flv1.flv', 'mpeg2.mpg', 'xvid.mkv', 'ac3.mkv']) {
+    const c = openClip(path.join(clips, f), 3);
+    assert.ok(c, f);
+    assert.deepStrictEqual([c.width, c.height, c.sound], [320, 240, true], f);
+    assert.ok(c.duration > 1.9 && c.duration < 2.7, `${f} 길이 ${c.duration}`);
+    let last = -1; let pics = 0; let waves = 0;
+    for (let k = c.next(); k > 0; k = c.next()) if (k === 1) { const t = c.time(1); assert.ok(t >= last, `${f}: 시각이 뒤로 가지 않음`); last = t; pics++; } else waves += c.wave().n / c.wave().rate;
+    assert.ok(pics >= 12 && waves > 1.8 && waves < 2.8, `${f}: 그림 ${pics}장, 소리 ${waves}초`);
+    c.seek(1.5, true);
+    let k = c.next(); while (k === 2) k = c.next();
+    assert.ok(k === 1 && Math.abs(c.time(1) - 1.5) < 0.3, `${f}: 1.5초로 (${c.time(1)})`);
+    c.close();
+    const s = stillOf(path.join(clips, f), 200);
+    const dots = new Uint8Array(s.data);
+    assert.deepStrictEqual([s.w, s.h, dots.length], [200, 150, 200 * 150 * 4], f);
+    assert.ok(dots.reduce((m, v, i) => (i % 4 === 3 ? m : Math.max(m, v)), 0) > 120, `${f}: 까만 장면이 아님`);
+  }
+  const bad = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'clip-')), '깨짐.wmv');
+  fs.writeFileSync(bad, require('crypto').randomBytes(50000));
+  assert.strictEqual(stillOf(bad, 200), null);
+  const cut = path.join(path.dirname(bad), '잘림.avi'); // 받다 만 파일도 멈추지 않고 있는 데까지만
+  fs.writeFileSync(cut, fs.readFileSync(path.join(clips, 'xvid.avi')).subarray(0, 14000));
+  const half = stillOf(cut, 200);
+  assert.ok(half === null || half.w === 200);
+  fs.rmSync(path.dirname(bad), { recursive: true, force: true });
+});
+
+test('폴더 그림: 알아보기 쉬운 파일부터, 숨김과 바로가기는 빼고 고른다', async () => {
+  const { facesOf } = require('../src/core/faces');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'faces-'));
+  const put = (p) => { fs.mkdirSync(path.dirname(path.join(root, p)), { recursive: true }); fs.writeFileSync(path.join(root, p), 'x'); };
+  for (const p of ['보고서.pdf', '메모.txt', '.숨김.png', '안/나.jpg', '안/가.png', '안/영상.mp4', '안/더/더/깊은.png']) put(p);
+  fs.symlinkSync(path.join(root, '안'), path.join(root, '바로가기'));
+  const rel = async (d = root) => (await facesOf(d)).map((p) => path.relative(root, p));
+  assert.deepStrictEqual(await rel(), ['안/가.png', '안/나.jpg', '안/영상.mp4', '보고서.pdf']);
+  for (let i = 0; i < 20; i++) put(`많음/사진 ${i}.png`);
+  assert.strictEqual((await rel(path.join(root, '많음'))).length, 8);
+  put('글만/메모.txt');
+  assert.deepStrictEqual(await rel(path.join(root, '글만')), []);
+  assert.deepStrictEqual(await rel(path.join(root, '없는 폴더')), []);
+  fs.rmSync(root, { recursive: true, force: true });
+});

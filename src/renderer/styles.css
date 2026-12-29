@@ -578,12 +578,36 @@ main.fill { overflow: hidden; padding-bottom: 22px; -webkit-mask-image: none; ma
 .zoom { display: flex; align-items: center; height: 36px; padding: 0 3px; border-radius: 99px; background: var(--recess); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
 .zoom .ibtn { width: 32px; height: 30px; background: none; box-shadow: none; color: var(--label2); }
 .zoom .ibtn:hover { background: var(--lift); color: var(--label); }
-#zoomOut svg { width: 13px; height: 13px; } #zoomIn svg { width: 19px; height: 19px; }
-.zoom input { appearance: none; -webkit-appearance: none; width: 118px; height: 30px; margin: 0; background: none; cursor: default; }
-.zoom input::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: linear-gradient(90deg, rgba(255,255,255,.72) var(--at, 0%), rgba(255,255,255,.2) var(--at, 0%)); }
-.zoom input::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
-.zoom input:focus-visible { outline-offset: -2px; border-radius: 99px; }
-.typelist .pgrid { padding: 6px 0; justify-content: space-evenly; }
+.zoom .ibtn:first-child svg { width: 13px; height: 13px; } .zoom .ibtn:last-child svg { width: 19px; height: 19px; }
+.zoom input, .pbar input { appearance: none; -webkit-appearance: none; width: 118px; height: 30px; margin: 0; background: none; cursor: default; }
+.zoom input::-webkit-slider-runnable-track, .pbar input::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: linear-gradient(90deg, rgba(255,255,255,.72) var(--at, 0%), rgba(255,255,255,.2) var(--at, 0%)); }
+.zoom input::-webkit-slider-thumb, .pbar input::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+.zoom input:focus-visible, .pbar input:focus-visible { outline-offset: -2px; border-radius: 99px; }
+.typelist .pgrid, .sheet-list .pgrid, .cat-body .pgrid { padding: 6px 0; justify-content: space-evenly; }
+.sheet-list .pcard.here:not(.picked) { background: var(--lift); }
+.pshot input:disabled { opacity: .35; }
+/* 폴더의 그림: 안에 든 것 몇 장을 모아 보여주고, 구석에 폴더 표시를 둔다 */
+.thumb.faces { display: grid; place-items: stretch; gap: 2px; grid-template: 1fr / 1fr; }
+.thumb.faces.n2 { grid-template: 1fr / 1fr 1fr; } .thumb.faces.n3, .thumb.faces.n4 { grid-template: 1fr 1fr / 1fr 1fr; }
+.thumb.faces.n3 .face:first-child { grid-row: span 2; }
+.thumb.face { position: relative; width: auto; height: auto; min-width: 0; min-height: 0; border-radius: 0; background: rgba(0,0,0,.18); }
+.thumb.face img, .thumb.xl .face img { position: absolute; inset: 0; padding: 0; object-fit: cover; }
+.thumb.face svg { width: 22px; height: 22px; color: var(--label3); }
+.fmark { position: absolute; left: 8px; bottom: 8px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 10px; background: rgba(20,21,28,.72); color: #fff; }
+.thumb .fmark svg { width: 16px; height: 16px; stroke-width: 1.8; color: #fff; }
+.thumb.xl.faces { position: relative; width: auto; height: calc(100% - 20px); max-width: calc(100% - 20px); aspect-ratio: 4 / 3; border-radius: 16px; }
+.thumb.md.faces { position: relative; } .thumb.md .fmark { left: 3px; bottom: 3px; width: 19px; height: 19px; border-radius: 7px; } .thumb.md .fmark svg { width: 11px; height: 11px; }
+.thumb.md .face svg { width: 14px; height: 14px; }
+/* 중복 파일을 크게: 버튼이 있는 머리줄은 그대로 두고, 아래에 그림과 위치 줄을 나란히 */
+.group.big .group-head .text { flex-basis: 313px; } /* 작은 그림이 빠진 만큼 넓혀 버튼 자리를 지킨다 */
+.gbody { display: grid; grid-template-columns: var(--pz) minmax(0, 1fr); gap: 4px; align-items: start; padding: 0 0 8px 12px; }
+.gbody .pshot:hover .pacts, .gbody .pshot:focus-within .pacts { opacity: 1; }
+.grows .row .kind, .headbar.big .kind, .grows .keep .extra { display: none; }
+.grows .row { position: relative; min-height: 56px; }
+.grows .row .acts { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); padding-left: 26px; border-radius: 99px; background: linear-gradient(90deg, transparent, #34353f 22px); } /* 올렸을 때만 날짜 · 크기 위에 나온다 */
+.grows .file.one { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; } /* 자리가 좁으니 위치와 이름을 두 줄로 */
+.grows .file.one > * { max-width: 100%; }
+.grows .under { display: flex; gap: 6px; } .grows .under .chip { flex: 0 1 auto; min-width: 0; } .grows .under .keep { flex: none; }
 .thumb img.tiny { width: auto; height: auto; max-width: 50%; max-height: 50%; object-fit: scale-down; margin: auto; }
 @media (max-width: 1040px) { .zoom input { width: 84px; } }
 /* ---------- 폴더 열어 보기 ---------- */
@@ -608,11 +632,15 @@ main.fill { overflow: hidden; padding-bottom: 22px; -webkit-mask-image: none; ma
 .sheet-foot .why.said { color: var(--label); }
 .sheet-foot .btn { flex: none; }
 /* 동영상 재생 창: 화면 자리를 먼저 잡아 두어, 불러온 뒤에도 버튼이 움직이지 않게 한다 */
-.player { grid-template-rows: auto minmax(0, 1fr) auto; }
+.player { grid-template-rows: auto minmax(0, 1fr) auto auto; }
 .player .screen { display: grid; place-items: center; min-height: 0; border-radius: 18px; overflow: hidden; background: #000; }
 .player .screen.off { background: var(--recess); }
-.player video { width: 100%; height: 100%; min-height: 0; object-fit: contain; outline: none; }
-.player video::-webkit-media-controls-fullscreen-button { display: none; }
+.player video, .player canvas { width: 100%; height: 100%; min-height: 0; object-fit: contain; outline: none; }
+.pbar { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding-top: 12px; font: var(--t-caption); color: var(--label2); }
+.pbar .num { min-width: 32px; }
+.pbar input { width: 100%; }
+.pbar input.level { width: 84px; margin-left: -4px; }
+.pbar :disabled { opacity: .35; }
 .player .cannot { max-width: 420px; padding: 24px; text-align: center; }
 .player .cannot .t { font: var(--t-headline); font-weight: 700; margin-bottom: 6px; }
 .player .cannot .d { font: var(--t-caption); color: var(--label2); word-break: keep-all; }

@@ -29,13 +29,23 @@ async function run(part) {
     const files = lookFiles(Object.values(photoSet()));
     fs.mkdirSync(path.join(home, 'Documents/시안'), { recursive: true });
     for (const [n, data] of Object.entries(files)) fs.writeFileSync(path.join(home, 'Documents/시안', n), data);
-    const tapes = { '제품 소개.webm': clip('vp9.webm', 1600000), '회의 녹화.mkv': clip('h264.mkv', 1300000), '공연 실황.mkv': clip('ac3.mkv'), '아이폰 촬영본.mkv': clip('hevc.mkv'), '옛날 비디오.mkv': clip('xvid.mkv') };
-    fs.mkdirSync(path.join(home, 'Movies/영상'), { recursive: true });
-    for (const [n, data] of Object.entries(tapes)) fs.writeFileSync(path.join(home, 'Movies/영상', n), data);
-    const tape = path.join(home, 'Downloads/제품 소개.webm');
-    fs.writeFileSync(tape, tapes['제품 소개.webm']); fs.utimesSync(tape, new Date(Date.now() - 400 * 86400000), new Date(Date.now() - 400 * 86400000));
     const old = path.join(home, 'Downloads/쇼핑앱 화면.fig');
     fs.writeFileSync(old, files['쇼핑앱 화면.fig']); fs.utimesSync(old, new Date(Date.now() - 400 * 86400000), new Date(Date.now() - 400 * 86400000));
+    // 오래된 다운로드의 폴더: 안쪽에 사진 석 장과 글 파일
+    const trip = path.join(home, 'Downloads/여행 사진 모음'); fs.mkdirSync(path.join(trip, '첫째 날'), { recursive: true });
+    Object.values(photoSet()).slice(0, 3).forEach((data, i) => fs.writeFileSync(path.join(trip, i ? '첫째 날' : '.', `사진 ${i + 1}.png`), data));
+    fs.writeFileSync(path.join(trip, '메모.txt'), '숙소 예약'); fs.writeFileSync(path.join(trip, '첫째 날/빈 자리.bin'), Buffer.alloc(400000));
+    const ago = new Date(Date.now() - 400 * 86400000);
+    for (const p of ['사진 1.png', '메모.txt', '첫째 날/사진 2.png', '첫째 날/사진 3.png', '첫째 날/빈 자리.bin', '첫째 날', '.']) fs.utimesSync(path.join(trip, p), ago, ago);
+  }
+  if (part === 'video') {
+    const tapes = { '제품 소개.webm': clip('vp9.webm', 1600000), '회의 녹화.mkv': clip('h264.mkv', 1300000), '공연 실황.mkv': clip('ac3.mkv'), '아이폰 촬영본.mkv': clip('hevc.mkv'), '옛날 비디오.mkv': clip('xvid.mkv'), '가족 여행.avi': clip('xvid.avi'), '강의 녹화.wmv': clip('wmv2.wmv'), '옛날 플래시.flv': clip('flv1.flv'), '방송 녹화.mpg': clip('mpeg2.mpg'), '깨진 파일.wmv': require('crypto').randomBytes(60000) };
+    fs.mkdirSync(path.join(home, 'Movies/영상'), { recursive: true });
+    for (const [n, data] of Object.entries(tapes)) fs.writeFileSync(path.join(home, 'Movies/영상', n), data);
+    const past = new Date(Date.now() - 400 * 86400000);
+    fs.writeFileSync(path.join(home, 'Downloads/제품 소개.webm'), tapes['제품 소개.webm']); fs.utimesSync(path.join(home, 'Downloads/제품 소개.webm'), past, past);
+    // 다운로드 폴더의 avi는 뒤에 빈 자리를 붙여 다른 파일로 만든다
+    fs.writeFileSync(path.join(home, 'Downloads/가족 여행.avi'), Buffer.concat([tapes['가족 여행.avi'], Buffer.alloc(1200000)])); fs.utimesSync(path.join(home, 'Downloads/가족 여행.avi'), past, past);
   }
   if (part === 'find') {
     // 오래된 다운로드의 폴더 깊숙이 든 파일. 한글 이름 하나는 맥처럼 자모로 나눠 적는다(NFD)
@@ -433,8 +443,8 @@ async function run(part) {
     await p2.waitForSelector('.toast:has-text("1개 항목을 휴지통으로 옮겼어요")', { timeout: 30000 });
     assert.ok(!fs.existsSync(path.join(home, 'Movies/clip.mp4')));
     }
-    // look은 닫은 동영상을 다시 읽으려 해서 일부러 한 번 거절당한다. 그 한 건 말고는 오류가 없어야 한다
-    assert.deepStrictEqual(errors, part === 'look' ? ['Failed to load resource: the server responded with a status of 404 (Not Found)'] : []);
+    // video는 닫은 동영상을 다시 읽으려 해서 일부러 한 번 거절당한다. 그 한 건 말고는 오류가 없어야 한다
+    assert.deepStrictEqual(errors, part === 'video' ? ['Failed to load resource: the server responded with a status of 404 (Not Found)'] : []);
     console.log(`UI 확인 통과 (${part})`);
   } catch (e) {
     try {

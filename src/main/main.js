@@ -15,6 +15,7 @@ const apps = require('../core/apps');
 const sec = require('../core/security');
 const { dirSize, dirInfo, isRealPackage } = require('../core/walk');
 const folder = require('../core/folder');
+const { facesOf } = require('../core/faces');
 const { indexTree, searchIndex } = require('../core/find');
 const store = require('../core/store');
 const similar = require('../core/similar');
@@ -87,7 +88,7 @@ function rememberScan(result) {
     for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null) });
     for (const i of c.items) if (i.isDir && isRealPackage(i.path)) i.pack = true; // 앱처럼 폴더지만 하나의 파일로 다루는 것은 펼치지 않는다
   }
-  peekSeen = new Set();
+  peekSeen = new Set(); faceSeen.clear();
   indexes.clear();
   // 확장자별 파일 목록은 앱 본체가 갖고 있다가, 화면이 달라는 만큼만 건넨다
   const typeFiles = new Map(Object.entries(result.typeFiles || {}));
@@ -285,6 +286,7 @@ const folderCtx = () => ({ home: HOME, roots: lastScan.roots, dupGroups: lastSca
 let folderRun = 0; // 다른 폴더로 옮겨 가면 앞서 재던 용량은 그만 잰다
 let folderSeen = new Set(); // 지금 화면에 보여준 폴더와 항목 (미리보기 · Finder에서 보기를 허락하는 범위)
 let peekSeen = new Set(); // 목록에서 화살표로 펼쳐 보여준 항목
+const faceSeen = new Set(); // 폴더의 그림으로 쓴 안쪽 파일. 작은 그림만 만들 수 있다
 let folderAsked = new Set(); // 지우기 직전에 살펴보고 안내까지 한 항목
 ipcMain.handle('folder:list', async (_e, dir) => {
   const run = ++folderRun;
@@ -419,7 +421,7 @@ function innerUrl({ mime, data }, px) {
 }
 // 파일의 실제 모습: 사진·문서는 미리보기 그림, 그 밖에는 맥이 쓰는 파일 아이콘
 ipcMain.handle('files:thumb', async (_e, p, size) => {
-  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p))) return null;
+  if (typeof p !== 'string' || !(lastScan.known.has(p) || lastApps.has(p) || folderSeen.has(p) || peekSeen.has(p) || faceSeen.has(p))) return null;
   const px = Math.min(1280, Math.max(32, Number(size) || 72)); // 갤러리와 크게 보기에서는 더 크게
   const inner = await embeddedImage(p); // 피그마 · 한글 문서처럼 맥이 그리지 못하는 종류는 파일 속 대표 이미지로
   if (inner) { const u = innerUrl(inner, px); if (u) return u; }
@@ -458,15 +460,26 @@ async function innerFile(p) {
   return file;
 }
 app.on('will-quit', () => { if (lookDir) try { fs.rmSync(lookDir, { recursive: true, force: true }); } catch { /* 임시 폴더라 맥이 나중에 치운다 */ } });
+const maySee = (p) => typeof p === 'string' && (lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p));
+/** 폴더 안에 든 그림 몇 장. 화면에 나온 폴더만 살펴본다 */
+ipcMain.handle('folder:faces', async (_e, dir) => {
+  if (!maySee(dir)) return [];
+  const list = await facesOf(dir).catch(() => []);
+  for (const p of list) faceSeen.add(p);
+  return list;
+});
 ipcMain.handle('files:preview', async (_e, p) => {
-  if (typeof p !== 'string' || !(lastScan.known.has(p) || folderSeen.has(p) || peekSeen.has(p)) || !win) return false;
-  if (video.isVideo(p)) return video.play(p); // 훑어보기가 열지 못하는 동영상은 말끔 안에서 재생한다
+  if (!maySee(p) || !win) return false;
+  if (video.isVideo(p)) { const v = await video.play(p); if (v) return v; } // 훑어보기가 열지 못하는 동영상은 말끔 안에서 재생한다
   if (!IS_MAC) return false;
   const inner = await innerFile(p).catch(() => null);
   if (inner) win.previewFile(inner, path.basename(p)); else win.previewFile(p);
   return true;
 });
 ipcMain.handle('files:previewEnd', () => { video.stop(); return true; });
+ipcMain.on('film:open', (_e, id, p, want) => { if (maySee(p) && video.isVideo(p)) video.film(id, p, want, (m) => send('film:data', m)); else send('film:data', { id, t: 'cannot' }); });
+ipcMain.on('film:ask', (_e, id, m) => video.ask(id, m));
+ipcMain.on('film:end', (_e, id) => video.endFilm(id));
 
 ipcMain.handle('trash:open', async () => {
   await shell.openPath(path.join(HOME, '.Trash'));

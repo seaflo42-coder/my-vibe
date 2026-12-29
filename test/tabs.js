@@ -8,6 +8,8 @@
 //   6. 말끔 안에서 폴더를 열어 보고, 몇 개만 또는 폴더째 옮기기
 //   7. 목록의 폴더 줄을 화살표로 펼쳐, 안에 든 것을 하나씩 고르기
 //   8. 검색: 이름 가운데 글자, 폴더 안에 든 파일, 한글 이름, 확장자를 고르지 않은 때까지 어느 탭에서나 찾는다
+//   9. 미리보기: 디자인 · 문서 파일의 그림이 어느 탭 · 어느 보기에서나 나온다
+//  10. 동영상: 한 장면이 보이고, 어떤 형식이든 같은 창 · 같은 버튼으로 재생된다
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -33,7 +35,7 @@ const DATE_OK = { '최근 7일': (d) => d >= AGO(8), '최근 30일': (d) => d >=
 const FOLDER = { 데스크탑: 'Desktop', 문서: 'Documents', 다운로드: 'Downloads', 그림: 'Pictures', 동영상: 'Movies', 라이브러리: 'Library', 휴지통: '.Trash' };
 
 /** 서로 독립된 묶음. 앱을 따로 띄워 나란히 돌린다 */
-const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find', 'look'];
+const TAB_PARTS = ['sort', 'place', 'stay', 'folder', 'unfold', 'find', 'look', 'video'];
 
 async function checkTabs({ page, home, shot, settle, only }) {
   page.setDefaultTimeout(15000);
@@ -143,6 +145,8 @@ async function checkTabs({ page, home, shot, settle, only }) {
     const near = [before.list[at + 1], before.list[at - 1]].find((p) => p && sec(p) === sec(target)) || before.list[at + 1] || before.list[at - 1];
     const yOf = (p) => page.locator(`#main input[data-key="${p}"]`).first().evaluate((e) => Math.round(e.getBoundingClientRect().top));
     await clickTrash();
+    await page.waitForSelector('.modal .btn.primary');
+    before.top = await top(); // 시험 도구가 버튼을 누르려고 스스로 화면을 굴릴 때가 있어, 지우기 바로 앞의 위치와 견준다
     await page.click('.modal .btn.primary');
     await page.waitForSelector('.toast:has-text("휴지통으로 옮겼어요")', { timeout: 30000 });
     assert.strictEqual(await where(), tab, `${tab}: 지운 뒤에도 같은 탭`);
@@ -292,7 +296,11 @@ async function checkTabs({ page, home, shot, settle, only }) {
     await new Promise((ok) => setTimeout(ok, 120));
   };
   const cardW = () => page.locator('.pcard').first().evaluate((e) => Math.round(e.getBoundingClientRect().width));
-  for (const tab of ['중복 파일', '정리 추천', '앱']) { await goTab(tab); assert.ok(await page.locator('#zoomBox').isHidden(), `${tab}: 크기 조절 막대는 사진 · 파일 종류에만`); }
+  // 파일이 나오는 탭에는 모두 크기 막대가 있고, 같은 자리에 있다 (앱 탭은 파일이 아니라 앱이라 없다)
+  const zoomX = {};
+  for (const tab of ['중복 파일', '정리 추천', '사진', '파일 종류']) { await goTab(tab); assert.ok(await page.locator('#zoomBox').isVisible(), `${tab}: 크기 막대`); zoomX[tab] = (await page.locator('#zoomBox').boundingBox()).x; }
+  assert.deepStrictEqual([zoomX['중복 파일'], zoomX['사진']], [zoomX['정리 추천'], zoomX['파일 종류']], '크기 막대가 같은 자리');
+  await goTab('앱'); assert.ok(await page.locator('#zoomBox').isHidden(), '앱: 크기 막대 없음');
   await goTab('사진');
   const w0 = await cardW();
   await page.locator('.pgroup').nth(2).evaluate((e) => e.scrollIntoView({ block: 'start' }));
@@ -350,7 +358,7 @@ async function checkTabs({ page, home, shot, settle, only }) {
   assert.strictEqual(await page.evaluate(() => document.getAnimations().filter((a) => a.effect.target.closest('#main') && a.constructor.name === 'CSSAnimation').length), 0, '고를 때 목록이 다시 나타나는 움직임이 없음');
   await open.locator('input[data-key]').first().click();
   let r = await removeAndStay('정리 추천', folder);
-  assert.ok(Math.abs(await top() - y0) < 120, `보던 위치가 그대로 (${y0} → ${await top()})`);
+  assert.ok(Math.abs(await top() - r.before.top) < 120, `보던 위치가 그대로 (${r.before.top} → ${await top()})`);
   let [t0, b0] = await mainBox();
   assert.ok(r.y >= t0 && r.y <= b0, '남은 옆 항목이 계속 보임');
   assert.deepStrictEqual(await page.locator('.cat.open .t').evaluateAll((els) => els.map((e) => e.firstChild.textContent)), folders, '펼친 폴더가 그대로');
@@ -617,18 +625,19 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await page.click('#searchClear');
   }
 
+  /** where 안에서 이름이 n인 줄(카드)의 그림이 진짜 그림인지. 아이콘이면 false */
+  const drawn = (scope, row, n) => page.waitForFunction(([sc, r, name]) => {
+    const all = [...document.querySelectorAll(`${sc} ${r}`)].filter((x) => x.innerText.normalize('NFC').includes(name)); // 이름이 같은 파일이 여러 곳에 있으면 모두
+    if (!all.length) return false;
+    const real = (e) => { const i = e.querySelector('.thumb img'); return !!i && i.complete && i.naturalWidth / i.naturalHeight > 1.25 && i.naturalWidth / i.naturalHeight < 1.4 && !i.classList.contains('tiny'); };
+    const left = all.find((e) => !real(e));
+    if (left) left.scrollIntoView({ block: 'center' });
+    return !left;
+  }, [scope, row, n]).catch(() => { throw new Error(`미리보기가 나오지 않음: ${scope} ${n}`); });
   // ---------- 9. 디자인 · 문서 파일의 미리보기 ----------
   if (only === 'look') {
   const dir = path.join(home, 'Documents/시안');
   const files = fs.readdirSync(dir).map((n) => n.normalize('NFC')).filter((n) => !n.startsWith('그림 없는'));
-  /** where 안에서 이름이 n인 줄(카드)의 그림이 진짜 그림인지. 아이콘이면 false */
-  const drawn = (scope, row, n) => page.waitForFunction(([sc, r, name]) => {
-    const e = [...document.querySelectorAll(`${sc} ${r}`)].find((x) => x.innerText.normalize('NFC').includes(name));
-    if (!e) return false;
-    e.scrollIntoView({ block: 'center' });
-    const i = e.querySelector('.thumb img');
-    return !!i && i.complete && i.naturalWidth / i.naturalHeight > 1.25 && i.naturalWidth / i.naturalHeight < 1.4 && !i.classList.contains('tiny');
-  }, [scope, row, n]).catch(() => { throw new Error(`미리보기가 나오지 않음: ${scope} ${n}`); });
   await page.click('.nav-item:has-text("파일 종류")');
   for (const x of ['psd', 'ai', 'png', 'mov', 'mp4', 'zip', 'bin']) if (await page.locator(`.tchip[data-ext="${x}"][aria-pressed="true"]`).count()) await page.click(`.tchip[data-ext="${x}"]`);
   for (const x of ['fig', 'sketch', 'xd', 'procreate', 'indd', 'afdesign', 'hwp', 'hwpx', 'dwg']) await page.click(`.tchip[data-ext="${x}"]`);
@@ -667,54 +676,206 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await settle(300);
   await shot('t9-look-folder');
   await sound('폴더 화면의 디자인 파일');
+  // 폴더 화면에도 같은 크기 막대가 있고, 폴더는 안에 든 그림을 모아 보여준다
+  const drag = (id, v) => page.locator(id).evaluate((e, x) => { e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, String(v));
+  /** 폴더 카드에 안쪽 그림이 정말 나왔는지 */
+  const faces = (scope, n, count) => page.waitForFunction(([sc, name, c]) => {
+    const e = [...document.querySelectorAll(`${sc} .pcard`)].find((x) => x.querySelector('.name').innerText.normalize('NFC').startsWith(name));
+    if (!e) return false;
+    e.scrollIntoView({ block: 'center' });
+    const im = [...e.querySelectorAll('.thumb.faces .face img')];
+    const shot = e.querySelector('.pshot').getBoundingClientRect(); // 받아 오기만 한 것이 아니라 정말 칸을 채우는지
+    const area = im.reduce((n, i) => { const r = i.getBoundingClientRect(); return n + r.width * r.height; }, 0);
+    return im.length === c && im.every((i) => i.complete && i.naturalWidth > 60) && area > shot.width * shot.height * .85 && !!e.querySelector('.fmark');
+  }, [scope, n, count]).catch(() => { throw new Error(`폴더 그림이 나오지 않음: ${scope} ${n}`); });
+  const rowsBefore = await page.locator('.sheet-list .row').count();
+  await drag('#sheetZoom', 20);
+  await page.waitForSelector('.sheet .pcard');
+  assert.strictEqual(await page.locator('.sheet-list .pcard').count(), rowsBefore, '폴더 화면: 모든 항목이 카드로');
+  for (const n of files) await drawn('.sheet', '.pcard', n);
+  await page.locator('.sheet .pcard .pshot').nth(0).click({ position: { x: 90, y: 60 } });
+  await page.locator('.sheet .pcard .pshot').nth(2).click({ position: { x: 90, y: 60 }, modifiers: ['Shift'] });
+  assert.strictEqual(await page.locator('.sheet .pcard.picked').count(), 3, '폴더 화면의 카드에서도 Shift로 한꺼번에');
+  assert.match(await text('.sheet .info'), /^3개 선택/);
+  await page.click('.sheet .fo-clear');
+  await settle(500);
+  await shot('t9-look-folder-cards');
+  await sound('폴더 화면 크게 보기');
+  // 한 단계 위로 가면 "시안" 폴더가 카드 하나로 나오고, 두 번 누르면 들어간다
+  await page.locator('.crumbs button').nth(-2).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.sheet .pcard .name')].some((x) => x.innerText.normalize('NFC') === '시안'));
+  await faces('.sheet', '시안', 4);
+  await settle(400);
+  await shot('t9-look-folder-faces');
+  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 800 }); await settle(300); await sound(`폴더 화면 크게 보기 ${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  await page.locator('.sheet .pcard', { hasText: '시안' }).first().locator('.pmeta .name').dblclick();
+  await page.waitForFunction((n) => document.querySelectorAll('.sheet-list .pcard').length === n, rowsBefore);
+  await drag('#sheetZoom', 0);
+  await page.waitForFunction((n) => document.querySelectorAll('.sheet-list .row').length === n, rowsBefore);
   await page.keyboard.press('Escape');
-  // 동영상(webm · mkv): 까만 첫 장면이 아닌 그림이 나오고, 눈 버튼을 누르면 말끔 안에서 재생된다
-  const reels = ['제품 소개.webm', '회의 녹화.mkv', '공연 실황.mkv'];
-  await page.click('.tp-top button:has-text("모두 해제")');
-  for (const x of ['webm', 'mkv']) await page.click(`.tchip[data-ext="${x}"]`);
-  await page.waitForFunction(() => document.querySelectorAll('.typelist .pcard').length === 6);
+  await page.waitForSelector('.sheet', { state: 'detached' });
+
+  // 정리 추천: 막대를 끌면 카드로. 고르기, Shift, 폴더 열기, 되돌리기까지
+  await goTab('정리 추천');
+  const reco = page.locator('.cat', { hasText: '오래된 다운로드' });
+  const items = await reco.locator('label.row').count();
+  await drag('#zoom', 16);
+  await page.waitForSelector('.cat .pcard');
+  assert.strictEqual(await reco.locator('.pcard').count(), items, '정리 추천: 모든 항목이 카드로');
+  await drawn('#main', '.pcard', '쇼핑앱 화면.fig');
+  await faces('#main', '여행 사진 모음', 3);
+  await reco.locator('.pcard .pshot').nth(0).click({ position: { x: 90, y: 60 } });
+  await reco.locator('.pcard .pshot').nth(2).click({ position: { x: 90, y: 60 }, modifiers: ['Shift'] });
+  assert.strictEqual(await reco.locator('.pcard.picked').count(), 3, '정리 추천의 카드에서도 Shift로 한꺼번에');
+  await page.click('#cmdbar .p-clear');
+  await settle(500);
+  await shot('t9-look-reco-cards');
+  await sound('정리 추천 크게 보기');
+  await drag('#zoom', 60);
+  await drawn('#main', '.pcard', '쇼핑앱 화면.fig');
+  await settle(500);
+  await shot('t9-look-reco-big');
+  await sound('정리 추천 아주 크게 보기');
+  for (const w of [900, 1040, 1700]) { await page.setViewportSize({ width: w, height: 800 }); await settle(300); await sound(`정리 추천 크게 보기 ${w}`); if (w === 900) await shot('t9-look-reco-900'); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  await reco.locator('.pcard', { hasText: '여행 사진 모음' }).locator('.pmeta .name').dblclick();
+  await page.waitForSelector('.sheet .row');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.sheet', { state: 'detached' });
+  // 앱이 쌓은 임시 폴더뿐인 묶음은 볼 그림이 없으니 목록 그대로
+  if (!(await page.locator('.cat:has-text("앱 임시 파일") .cat-body').count())) await page.click('.cat:has-text("앱 임시 파일") .cat-head');
+  assert.ok(await page.locator('.cat:has-text("앱 임시 파일") label.row').count() > 0);
+  await page.click('.cat:has-text("앱 임시 파일") .cat-head');
+  // 다른 보기에서는 막대가 없고, 갤러리에서도 폴더 그림이 나온다
+  await page.click('#viewSeg [data-mode="gallery"]');
+  assert.ok(await page.locator('#zoomBox').isHidden());
+  await page.locator('.strip .cellthumb[title^="여행 사진 모음"]').first().click();
+  await page.waitForFunction(() => { const im = [...document.querySelectorAll('.stage .thumb.xl.faces .face img')]; return im.length === 3 && im.every((i) => { const r = i.getBoundingClientRect(); return r.width > 100 && r.height > 80; }); });
+  await settle(300);
+  await shot('t9-look-gallery-folder');
+  await sound('갤러리 보기의 폴더');
+  await page.click('#viewSeg [data-mode="list"]');
+  await page.waitForSelector('.cat .pcard'); // 크기는 그대로 기억한다
+  await drag('#zoom', 0);
+  await page.waitForFunction((n) => document.querySelectorAll('.cat.open label.row').length >= n, items);
+  assert.strictEqual(await reco.locator('label.row').count(), items, '맨 왼쪽이면 다시 목록');
+
+  // 중복 파일: 묶음의 그림이 커지고, 버튼 자리는 그대로
+  await goTab('중복 파일');
+  const acts = () => page.locator('.group-head .gacts').evaluateAll((els) => els.slice(0, 4).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.right), Math.round(r.height)]; }));
+  const wasActs = await acts(); const dupRows = await page.locator('.group label.row').count();
+  await drag('#zoom', 45);
+  await page.waitForSelector('.group.big .pshot');
+  assert.deepStrictEqual(await acts(), wasActs, '중복 파일: 묶음 버튼이 같은 자리');
+  assert.strictEqual(await page.locator('.group label.row').count(), dupRows);
+  await drawn('#main', '.group', '쇼핑앱 화면.fig');
+  await settle(500);
+  await shot('t9-look-dups-big');
+  await sound('중복 파일 크게 보기');
+  await drag('#zoom', 100);
+  for (const w of [900, 1040, 1700]) { await page.setViewportSize({ width: w, height: 800 }); await settle(300); await sound(`중복 파일 아주 크게 보기 ${w}`); await shot(`t9-look-dups-${w}`); }
+  await page.setViewportSize({ width: 1160, height: 800 });
+  await page.setViewportSize({ width: 900, height: 800 }); await settle(300);
+  assert.deepStrictEqual(await page.locator('.grows .chip').evaluateAll((els) => els.filter((e) => e.innerText === '같은 이름' && e.scrollWidth > e.clientWidth + 1).length), 0, '꼬리표가 잘리지 않음');
+  await page.setViewportSize({ width: 1160, height: 800 });
+  await drag('#zoom', 0);
+  await page.waitForFunction(() => !document.querySelector('.group.big'));
+  // 눈 버튼: 맥에서는 꺼낸 그림을 훑어보기 창으로 보여준다
+  if (process.platform === 'darwin') for (const n of ['쇼핑앱 화면.fig', '그림 없는 파일.fig']) assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(dir, n)), true, n);
+  }
+
+  // ---------- 10. 동영상: 한 장면 미리보기와 말끔 안에서 재생 ----------
+  if (only === 'video') {
+  const slide = (v) => page.locator('#zoom').evaluate((e, x) => { e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }, v);
+  const reels = ['제품 소개.webm', '회의 녹화.mkv', '공연 실황.mkv', '옛날 비디오.mkv', '가족 여행.avi', '강의 녹화.wmv', '옛날 플래시.flv', '방송 녹화.mpg'];
+  await page.click('.nav-item:has-text("파일 종류")');
+  for (const x of ['psd', 'ai', 'png', 'mov', 'mp4', 'zip', 'bin']) if (await page.locator(`.tchip[data-ext="${x}"][aria-pressed="true"]`).count()) await page.click(`.tchip[data-ext="${x}"]`);
+  for (const x of ['webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg']) await page.click(`.tchip[data-ext="${x}"]`);
+  await page.waitForFunction(() => document.querySelectorAll('.typelist label.row').length === 13);
+  for (const n of reels) await drawn('.typelist', 'label.row', n);
+  await slide('8');
+  await page.waitForSelector('.typelist .pcard');
   for (const n of reels) await drawn('.typelist', '.pcard', n);
-  const bright = await page.locator('.typelist .pcard', { hasText: '회의 녹화.mkv' }).locator('.thumb img').evaluate((i) => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(i, 0, 0, 8, 8); return Math.max(...c.getImageData(0, 0, 8, 8).data.filter((_v, k) => k % 4 !== 3)); });
-  assert.ok(bright > 80, `까만 장면이 아님 (${bright})`);
-  await page.locator('#zoom').evaluate((e) => { e.value = '8'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
-  for (const n of reels) await drawn('.typelist', '.pcard', n);
+  // 까만 첫 장면이 아니다
+  for (const n of reels) {
+    const bright = await page.locator('.typelist .pcard', { hasText: n }).first().locator('.thumb img').evaluate((i) => { const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(i, 0, 0, 8, 8); return Math.max(...c.getImageData(0, 0, 8, 8).data.filter((_v, k) => k % 4 !== 3)); });
+    assert.ok(bright > 80, `${n}: 까만 장면이 아님 (${bright})`);
+  }
   console.log(`아이폰 방식(HEVC) mkv의 장면: ${await page.locator('.typelist .pcard', { hasText: '아이폰 촬영본' }).locator('.thumb img').evaluate((i) => i.naturalWidth > 200).catch(() => false)}`);
+  await page.locator('.typelist .pcard').first().evaluate((e) => e.scrollIntoView({ block: 'center' }));
   await settle(600);
   await shot('t9-video-cards');
   await sound('동영상 크게 보기');
-  await page.locator('#zoom').evaluate((e) => { e.value = '0'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+  await slide('0');
   await page.waitForSelector('.typelist label.row');
-  for (const n of reels) await drawn('.typelist', 'label.row', n);
+
   const eye = async (n) => { const r = page.locator('.typelist label.row', { hasText: n }).last(); await r.hover(); await r.locator('[aria-label="미리보기"]').click(); await page.waitForSelector('.player'); await page.waitForFunction(() => !document.querySelector('.player').getAnimations().length); };
-  const spot = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.player .btn, .player .ibtn')].map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; })));
-  await eye('회의 녹화.mkv');
-  const before = await spot();
-  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return v && v.currentTime > 0.6 && v.videoWidth === 320; });
-  assert.match(await text('.player .sub'), /^0:02 · 320×240 · ~\/Movies\/영상$/);
-  assert.strictEqual(await spot(), before, '동영상을 불러온 뒤에도 버튼이 제자리');
-  // 원하는 곳으로 넘길 수 있다
-  await page.locator('.player video').evaluate((v) => { v.pause(); v.currentTime = 1.5; });
-  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return !v.seeking && Math.abs(v.currentTime - 1.5) < 0.2; });
-  await settle(500);
-  await shot('t9-video-play');
-  await sound('동영상 재생 창');
-  for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 720 }); await settle(200); await sound(`동영상 재생 창 ${w}`); await shot(`t9-video-play-${w}`); }
-  await page.setViewportSize({ width: 1160, height: 800 });
-  const src = await page.locator('.player video').getAttribute('src');
-  await page.keyboard.press('Space');
-  await page.waitForSelector('.player', { state: 'detached' });
-  assert.ok(await page.locator('.typelist label.row').count() >= 6 && (await where()) === '파일 종류', '닫으면 보던 자리 그대로');
-  // 창을 닫은 뒤에는 그 주소로 파일을 읽을 수 없고, 아무 파일이나 재생할 수도 없다
-  const reach = (u) => page.evaluate((x) => new Promise((ok) => { const v = document.createElement('video'); v.onloadedmetadata = () => ok(true); v.onerror = () => ok(false); v.src = x; }), u);
-  assert.strictEqual(await reach(`${src}?다시`), false, '닫은 뒤에는 읽을 수 없음'); // 주소를 조금 바꿔, 재생기가 기억해 둔 것이 아니라 앱이 새로 건네는지 본다
-  assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(home, 'Library/몰래.mkv')), false, '목록에 없는 파일은 재생하지 않음');
-  await eye('공연 실황.mkv');
-  assert.match(await text('.player .why'), /소리는 말끔에서 들을 수 없는/);
-  await sound('소리 없는 동영상');
-  await page.keyboard.press('Escape');
-  await eye('옛날 비디오.mkv');
+  const spot = () => page.evaluate(() => [...document.querySelectorAll('.player .btn, .player .ibtn, .player input')].map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width]; }));
+  const same = (a, b, why) => assert.ok(a.length === b.length && a.flat().every((v, i) => Math.abs(v - b.flat()[i]) < 1), `${why}: ${JSON.stringify(a)} / ${JSON.stringify(b)}`);
+  const at = () => page.locator('.pbar input:not(.level)').evaluate((e) => Number(e.value));
+  const past = (t) => page.waitForFunction((x) => Number(document.querySelector('.pbar input:not(.level)').value) > x, t);
+  /** 재생 화면에 정말 그림이 그려졌는지 */
+  const lit = () => page.waitForFunction(() => { const v = document.querySelector('.player video'); if (v) return v.videoWidth === 320 && v.readyState > 1 && !v.seeking; const e = document.querySelector('.player canvas'); if (!e) return false; const c = new OffscreenCanvas(8, 8).getContext('2d'); c.drawImage(e, 0, 0, 8, 8); return Math.max(...c.getImageData(0, 0, 8, 8).data.filter((_v, k) => k % 4 !== 3)) > 80; });
+  const shut = async (key) => { await page.keyboard.press(key); await page.waitForSelector('.player', { state: 'detached' }); };
+  // 새 형식이든 옛날 형식이든 같은 창, 같은 버튼, 같은 단축키
+  let place = null;
+  for (const n of reels) {
+    await eye(n);
+    const before = await spot();
+    if (place) same(before, place, `${n}: 버튼이 다른 동영상과 같은 자리`);
+    place = before;
+    await past(0.7); await lit();
+    same(await spot(), before, `${n}: 불러온 뒤에도 버튼이 제자리`);
+    assert.match(await text('.player .sub'), /^0:02 · 320×240 · ~\/(Movies\/영상|Downloads)$/, n);
+    assert.strictEqual(await text('.player .why'), '', `${n}: 소리까지 나옴`);
+    // 일시정지하면 멈추고, 다시 누르면 이어진다
+    await page.click('.player .screen');
+    await page.waitForSelector('.pbar [aria-label="재생"]');
+    const still = await at(); await settle(400);
+    assert.ok(Math.abs(await at() - still) < 0.12, `${n}: 멈춤`);
+    // 원하는 곳으로 넘기면 멈춘 채로 그 장면이 나온다
+    await page.locator('.pbar input:not(.level)').evaluate((e) => { e.value = '1.6'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await lit(); await settle(250);
+    assert.ok(Math.abs(await at() - 1.6) < 0.2, `${n}: 1.6초로 (${await at()})`);
+    if (n === '가족 여행.avi') {
+      await shot('t9-video-play');
+      await sound('동영상 재생 창');
+      for (const w of [900, 1700]) { await page.setViewportSize({ width: w, height: 720 }); await settle(200); await sound(`동영상 재생 창 ${w}`); await shot(`t9-video-play-${w}`); }
+      await page.setViewportSize({ width: 1160, height: 800 });
+      // 화살표로 앞뒤, 소리 끄기와 크기
+      await page.keyboard.press('ArrowLeft'); await settle(200);
+      assert.ok(await at() < 0.2, '왼쪽 화살표로 뒤로');
+      await page.click('.pbar [aria-label="소리 끄기"]');
+      assert.strictEqual(await page.locator('.pbar .level').inputValue(), '0');
+      await page.click('.pbar [aria-label="소리 켜기"]');
+      assert.strictEqual(await page.locator('.pbar .level').inputValue(), '1');
+    }
+    // 끝까지 가면 멈추고, 다시 누르면 처음부터
+    if (n === '강의 녹화.wmv' || n === '회의 녹화.mkv') {
+      await page.click('.pbar [aria-label="재생"]');
+      await page.waitForSelector('.pbar [aria-label="재생"]'); // 끝에 닿으면 단추가 되돌아온다
+      await page.waitForFunction(() => Number(document.querySelector('.pbar input:not(.level)').value) > 2.2);
+      await page.click('.pbar [aria-label="재생"]');
+      await page.waitForFunction(() => { const t = Number(document.querySelector('.pbar input:not(.level)').value); return t > 0.1 && t < 1.5; });
+    }
+    if (n === '회의 녹화.mkv') {
+      const src = await page.locator('.player video').getAttribute('src');
+      await shut('Space');
+      // 창을 닫은 뒤에는 그 주소로 파일을 읽을 수 없다. 주소를 조금 바꿔, 재생기가 기억해 둔 것이 아니라 앱이 새로 건네는지 본다
+      const reach = (u) => page.evaluate((x) => new Promise((ok) => { const v = document.createElement('video'); v.onloadedmetadata = () => ok(true); v.onerror = () => ok(false); v.src = x; }), u);
+      assert.strictEqual(await reach(`${src}?다시`), false, '닫은 뒤에는 읽을 수 없음');
+    } else await shut(n.endsWith('avi') ? 'Escape' : 'Space');
+  }
+  assert.ok(await page.locator('.typelist label.row').count() === 13 && (await where()) === '파일 종류', '닫으면 보던 자리 그대로');
+  // 목록에 없는 파일은 재생하지 않는다
+  for (const x of ['mkv', 'avi']) assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(home, `Library/몰래.${x}`)), false);
+  assert.strictEqual(await page.evaluate((p) => new Promise((ok) => { window.api.onFilm((m) => { if (m.id === 9999) ok(m.t); }); window.api.filmOpen(9999, p, 3); }), path.join(home, 'Library/몰래.avi')), 'cannot');
+  // 깨진 파일은 까닭과 다음에 할 일을 알려 준다
+  await eye('깨진 파일.wmv');
   await page.waitForSelector('.player .cannot');
-  assert.strictEqual(await page.locator('.player video').count(), 0, '소리만 따로 나오지 않는다');
+  assert.strictEqual(await page.locator('.player video, .player canvas').count(), 0);
+  same(await spot(), place, '재생할 수 없어도 버튼은 같은 자리');
   await settle(300);
   await shot('t9-video-cannot');
   await sound('재생할 수 없는 동영상');
@@ -724,27 +885,25 @@ async function checkTabs({ page, home, shot, settle, only }) {
   await goTab('중복 파일');
   await drawn('#main', '.group-head', '제품 소개.webm');
   await goTab('정리 추천');
-  await drawn('#main', 'label.row', '제품 소개.webm');
+  await page.click('.cat:has-text("오래된 다운로드") .cat-head');
+  for (const n of ['제품 소개.webm', '가족 여행.avi']) await drawn('#main', 'label.row', n);
   await page.click('#viewSeg [data-mode="gallery"]');
-  await page.locator('.strip .cellthumb[title*="제품 소개"]').first().click();
+  await page.locator('.strip .cellthumb[title*="가족 여행"]').first().click();
   await page.waitForFunction(() => { const i = document.querySelector('.thumb.xl img'); return i && i.naturalWidth === 320; });
   await page.keyboard.press('Space');
-  await page.waitForFunction(() => { const v = document.querySelector('.player video'); return v && v.currentTime > 0; });
-  await page.keyboard.press('Space');
-  await page.waitForSelector('.player', { state: 'detached' });
+  await page.waitForSelector('.player canvas');
+  await past(0.3);
+  await shut('Space');
   await page.locator('.detail [aria-label^="말끔에서"]').click();
   await page.waitForSelector('.sheet .row');
-  await drawn('.sheet', '.row', '제품 소개.webm');
-  const inFolder = page.locator('.sheet .row', { hasText: '제품 소개.webm' });
+  await drawn('.sheet', '.row', '가족 여행.avi');
+  const inFolder = page.locator('.sheet .row', { hasText: '가족 여행.avi' });
   await inFolder.hover(); await inFolder.locator('[aria-label="미리보기"]').click();
-  await page.waitForSelector('.player video');
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('.player', { state: 'detached' });
+  await page.waitForSelector('.player canvas');
+  await shut('Escape');
   assert.ok(await page.locator('.sheet .row').count(), '재생 창만 닫히고 폴더 화면은 남는다');
   await page.keyboard.press('Escape');
   await page.click('#viewSeg [data-mode="list"]');
-  // 눈 버튼: 맥에서는 꺼낸 그림을 훑어보기 창으로 보여준다
-  if (process.platform === 'darwin') for (const n of ['쇼핑앱 화면.fig', '그림 없는 파일.fig']) assert.strictEqual(await page.evaluate((p) => window.api.preview(p), path.join(dir, n)), true, n);
   }
 
   // ---------- 8. 검색 ----------

@@ -135,7 +135,7 @@
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       thumbWatch.unobserve(e.target);
-      loadThumb(e.target);
+      if (e.target.dataset.faces) loadFaces(e.target); else loadThumb(e.target);
     }
   }, { rootMargin: '200px' });
   function paintThumb(el, url) {
@@ -145,7 +145,10 @@
     el.classList.add('has-img');
   }
   async function loadThumb(el) {
-    const { path, size } = el.dataset;
+    const url = await fetchThumb(el.dataset.path, el.dataset.size);
+    if (el.isConnected) paintThumb(el, url);
+  }
+  async function fetchThumb(path, size) {
     const key = `${size}:${path}`;
     if (!thumbCache.has(key)) {
       let url = null;
@@ -159,7 +162,7 @@
         const p = old.slice(old.indexOf(':') + 1); if (thumbLast.get(p) === old) thumbLast.delete(p);
       }
     }
-    if (el.isConnected) paintThumb(el, thumbCache.get(key));
+    return thumbCache.get(key);
   }
   function thumb(path, isDir, cls, size = 72) {
     const el = h('span', { class: 'thumb ' + (cls || ''), 'data-path': path, 'data-size': String(size) }, icon(isDir ? 'folder' : 'file'));
@@ -169,6 +172,44 @@
       if (size > 72 && thumbLast.has(path)) paintThumb(el, thumbCache.get(thumbLast.get(path)));
       thumbWatch.observe(el);
     }
+    return el;
+  }
+
+  // 폴더의 그림: 안에 든 사진 · 동영상 · 문서 몇 장을 모아 보여준다. 그릴 만한 것이 없으면 폴더 모양 그대로 둔다
+  const FACES = new Map(); // 폴더 → 안쪽 파일 경로들
+  const faceLine = []; let faceBusy = 0;
+  function askFaces(dir) {
+    return new Promise((ok) => {
+      const run = async () => { faceBusy++; const r = await api.folderFaces(dir).catch(() => []); faceBusy--; ok(r); const n = faceLine.pop(); if (n) n(); }; // 방금 화면에 들어온 것부터
+      if (faceBusy < 3) run(); else faceLine.push(run);
+    });
+  }
+  async function loadFaces(el) {
+    const dir = el.dataset.faces;
+    if (!FACES.has(dir)) { const r = await realPics(await askFaces(dir), faceRes(el)); if (FACES.size > 800) FACES.delete(FACES.keys().next().value); FACES.set(dir, r); }
+    if (el.isConnected) paintFaces(el, FACES.get(dir));
+  }
+  const faceRes = (el) => Math.max(144, Math.round(el.dataset.res / 2));
+  /** 그림이 정말 나오는 것만 네 장까지. 아이콘뿐인 파일이 자리를 차지하지 않게 */
+  async function realPics(list, size) {
+    const good = [];
+    for (const p of list) {
+      const url = await fetchThumb(p, size);
+      const im = new Image(); im.src = url || '';
+      if (url && await im.decode().then(() => im.naturalWidth > 128 || im.naturalHeight > 128, () => false)) good.push(p);
+      if (good.length === 4) break;
+    }
+    return good;
+  }
+  function paintFaces(el, list) {
+    if (!list.length) return;
+    const n = list.length;
+    el.classList.add('faces', `n${n}`);
+    el.replaceChildren(...list.map((p) => thumb(p, false, 'face', n === 1 ? Number(el.dataset.res) : faceRes(el))), h('span', { class: 'fmark' }, icon('folder')));
+  }
+  function folderThumb(dir, cls, size) {
+    const el = h('span', { class: 'thumb ' + cls, 'data-faces': dir, 'data-res': String(size) }, icon('folder'));
+    if (FACES.has(dir)) paintFaces(el, FACES.get(dir)); else thumbWatch.observe(el);
     return el;
   }
 
@@ -850,45 +891,92 @@
   const openBtn = (it) => iconBtn('open', it.isDir ? '말끔에서 이 폴더 열기' : '말끔에서 이 파일이 든 폴더 열기', () => openFolder(it.isDir ? it.path : it.path.slice(0, it.path.lastIndexOf('/')), it.path));
   async function preview(path) {
     const ok = await api.preview(path);
-    if (!ok) api.reveal(path); else if (ok.url) playVideo(path, ok);
+    if (!ok) api.reveal(path); else if (ok !== true) playVideo(path, ok);
   }
-  /** 맥의 훑어보기가 열지 못하는 동영상(webm · mkv)을 재생하는 창. 훑어보기처럼 스페이스나 Esc로 닫는다 */
+  const clock = (t) => { const n = Math.max(0, Math.floor(t + 0.05)); const m = Math.floor(n / 60); return `${m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : m}:${String(n % 60).padStart(2, '0')}`; };
+  let loud = 1; let hush = false; // 소리 크기와 끄기는 다음 동영상에도 이어진다
+  /** 맥의 훑어보기가 열지 못하는 동영상을 재생하는 창. 훑어보기처럼 스페이스나 Esc로 닫는다 */
   function playVideo(path, { url, quiet }) {
     if (document.querySelector('.player')) return;
     closeMenu();
     const s = split(path);
     const back = document.activeElement;
-    const clock = (t) => { const n = Math.round(t); const m = Math.floor(n / 60); return `${m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : m}:${String(n % 60).padStart(2, '0')}`; };
-    const v = h('video', { src: url, controls: true, autoplay: true, controlslist: 'nodownload nofullscreen noplaybackrate noremoteplayback', disablepictureinpicture: true, tabindex: '0', 'aria-label': `${s.name} 재생` });
     const sub = h('div', { class: 'sub num' }, s.dir);
-    const why = h('div', { class: 'why' + (quiet ? ' warnt' : ''), role: 'status' }, quiet ? '이 동영상의 소리는 말끔에서 들을 수 없는 형식이라 화면만 나와요.' : '');
+    const why = h('div', { class: 'why', role: 'status' });
+    const screen = h('div', { class: 'screen' });
+    const fill = (el, x) => el.style.setProperty('--at', `${Math.max(0, Math.min(1, x)) * 100}%`);
+    let film = null; let held = false; let shown = ''; let wait = null;
+    const go = iconBtn('play', '재생', () => film && film.toggle());
+    const seek = h('input', { type: 'range', min: '0', max: '1', step: '0.1', value: '0', disabled: true, 'aria-label': '재생 위치', oninput: () => {
+      held = true; const t = Number(seek.value); fill(seek, t / seek.max); left.textContent = clock(t);
+      clearTimeout(wait); wait = setTimeout(() => film && film.seek(Number(seek.value)), 90); // 끄는 동안 너무 자주 옮기지 않게
+    }, onchange: () => { clearTimeout(wait); held = false; if (film) film.seek(Number(seek.value)); } });
+    const left = h('span', { class: 'num' }, '0:00');
+    const right = h('span', { class: 'num' }, '');
+    const horn = iconBtn('sound', '소리 끄기', () => { hush = !hush; if (!hush && !loud) loud = 0.5; volume(); });
+    const level = h('input', { type: 'range', class: 'level', min: '0', max: '1', step: '0.05', 'aria-label': '소리 크기', oninput: () => { loud = Number(level.value); hush = !loud; volume(); } });
+    const label = (b, name, glyph) => { b.title = name; b.setAttribute('aria-label', name); b.replaceChildren(icon(glyph)); };
+    function volume() {
+      const x = hush ? 0 : loud;
+      level.value = String(x); fill(level, x); label(horn, x ? '소리 끄기' : '소리 켜기', x ? 'sound' : 'mute');
+      if (film) film.volume(x);
+    }
+    function change() {
+      if (!film) return;
+      const state = film.paused ? 'play' : 'pause';
+      if (shown !== state) { shown = state; label(go, film.paused ? '재생' : '일시정지', state); }
+      if (held) return;
+      const t = film.now(); left.textContent = clock(t);
+      if (film.duration) { seek.value = String(t); fill(seek, t / film.duration); seek.setAttribute('aria-valuetext', `${clock(film.duration)} 가운데 ${clock(t)}`); }
+    }
+    const mute = () => { why.textContent = '이 동영상의 소리는 말끔에서 들을 수 없는 방식이라 화면만 나와요.'; why.classList.add('warnt'); };
+    const ready = () => {
+      sub.textContent = [film.duration && clock(film.duration), `${nf.format(film.width)}×${nf.format(film.height)}`, s.dir].filter(Boolean).join(' · ');
+      if (film.duration) { seek.max = String(film.duration); seek.disabled = false; right.textContent = clock(film.duration); }
+      go.disabled = false; volume(); change();
+    };
+    const cannot = () => {
+      if (film) film.close();
+      film = null; go.disabled = seek.disabled = horn.disabled = level.disabled = true;
+      why.textContent = ''; screen.classList.add('off');
+      screen.replaceChildren(h('div', { class: 'cannot' }, h('div', { class: 't' }, '이 동영상은 말끔에서 재생할 수 없어요'), h('div', { class: 'd' }, '파일이 깨졌거나 드문 방식으로 만든 동영상이에요. Finder에서 찾아 평소 쓰는 동영상 앱으로 열어 주세요.')));
+    };
+    /** 크롬 엔진이 못 여는 파일은 해독기로 한 번 더 해 본다 */
+    const start = (soft) => {
+      if (film) film.close();
+      film = soft ? window.Player.decoded(path, { ready, change, mute, cannot }) : window.Player.native(path, url, { quiet, ready, change, mute, cannot: () => start(true) });
+      film.el.setAttribute('role', 'img'); film.el.setAttribute('aria-label', `${s.name} 화면`);
+      film.el.addEventListener('click', () => film && film.toggle());
+      screen.replaceChildren(film.el);
+    };
     const close = () => {
       document.removeEventListener('keydown', onKey, true);
-      v.pause(); v.removeAttribute('src'); v.load();
+      clearTimeout(wait);
+      if (film) film.close();
+      film = null;
       ov.remove(); api.previewEnd();
       if (back && back.isConnected) back.focus({ preventScroll: true });
     };
     const onKey = (e) => {
-      if (e.key !== 'Escape' && !(e.key === ' ' && !e.target.closest('button'))) return;
-      e.preventDefault(); e.stopPropagation(); // 뒤에 있는 폴더 화면까지 함께 닫히지 않게
-      if (!e.repeat) close();
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const side = e.key === 'ArrowLeft' ? -5 : e.key === 'ArrowRight' ? 5 : 0;
+      const shut = e.key === 'Escape' || (e.key === ' ' && !e.target.closest('button'));
+      if (!shut && !(side && !e.target.classList.contains('level'))) return;
+      e.preventDefault(); e.stopPropagation(); // 뒤에 있는 폴더 화면까지 함께 닫히거나 움직이지 않게
+      if (side) { if (film && film.duration) { film.seek(Math.max(0, Math.min(film.duration, film.now() + side))); change(); } } else if (!e.repeat) close();
     };
-    const screen = h('div', { class: 'screen' }, v);
-    v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) { cannot(); return; } sub.textContent = [Number.isFinite(v.duration) && clock(v.duration), `${nf.format(v.videoWidth)}×${nf.format(v.videoHeight)}`, s.dir].filter(Boolean).join(' · '); });
-    const cannot = () => { // 화면은 못 읽고 소리만 읽는 파일도 여기로 온다
-      if (!ov.isConnected || screen.classList.contains('off')) return;
-      v.pause(); why.textContent = ''; screen.classList.add('off');
-      screen.replaceChildren(h('div', { class: 'cannot' }, h('div', { class: 't' }, '이 동영상은 말끔에서 재생할 수 없어요'), h('div', { class: 'd' }, '오래되었거나 드문 방식으로 만든 동영상이에요. Finder에서 찾아 평소 쓰는 동영상 앱으로 열어 주세요.')));
-    };
-    v.addEventListener('error', cannot);
-    const ov = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === ov) close(); } },
-      h('div', { class: 'sheet player fresh', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${s.name} 미리보기` },
-        h('div', { class: 'sheet-top' }, h('div', { class: 'text' }, h('h2', { title: path }, s.name), sub), iconBtn('x', '닫기', close)),
-        screen,
-        h('div', { class: 'sheet-foot' }, h('button', { class: 'btn', onclick: () => api.reveal(path) }, icon('leave'), 'Finder에서 보기'), why)));
+    const sheet = h('div', { class: 'sheet player fresh', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${s.name} 미리보기`, tabindex: '-1' },
+      h('div', { class: 'sheet-top' }, h('div', { class: 'text' }, h('h2', { title: path }, s.name), sub), iconBtn('x', '닫기', close)),
+      screen,
+      // 마우스로 누른 버튼에 초점이 남으면 스페이스가 닫기 대신 그 버튼을 또 누른다
+      h('div', { class: 'pbar', onmousedown: (e) => { if (e.target.closest('button')) e.preventDefault(); } }, go, left, seek, right, horn, level),
+      h('div', { class: 'sheet-foot' }, h('button', { class: 'btn', onclick: () => api.reveal(path) }, icon('leave'), 'Finder에서 보기'), why));
+    const ov = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === ov) close(); } }, sheet);
+    go.disabled = true; volume();
     document.addEventListener('keydown', onKey, true);
     $('modalRoot').append(ov);
-    v.focus({ preventScroll: true });
+    sheet.focus({ preventScroll: true });
+    start(!url);
   }
 
   // ---------- 파일 종류 · 정렬 ----------
@@ -993,10 +1081,10 @@
   }
   /** 이미 그려 둔 줄의 용량만 고쳐 적는다 */
   function putSize(p, size, free) {
-    const cell = (FO ? FO.root : $('main')).querySelector(`.size[data-p="${CSS.escape(p)}"]`);
+    const cell = (FO ? FO.root : $('main')).querySelector(`[data-p="${CSS.escape(p)}"]`);
     if (!cell) return;
     cell.textContent = fmt(size);
-    const box = cell.closest('.row').querySelector('input');
+    const box = cell.closest('.row, .pcard').querySelector('input');
     if (free && box) box.disabled = false;
   }
   /** 마우스를 누르고 있는 동안에는 화면을 새로 그리지 않고, 손을 뗀 뒤에 그린다 */
@@ -1139,7 +1227,7 @@
     for (let i = 0; i < 12 && f.measuring && FO === f && f.run === res.run; i++) await new Promise((ok) => setTimeout(ok, 25));
     if (FO !== f || f.run !== res.run) return true;
     paintFolder();
-    const at = f.root.querySelector('.row.here'); if (at) at.scrollIntoView({ block: 'center' });
+    const at = f.root.querySelector('.row.here, .pcard.here'); if (at) at.scrollIntoView({ block: 'center' });
     f.root.querySelector('.sheet').focus({ preventScroll: true });
     return true;
   }
@@ -1227,13 +1315,19 @@
     // 항목이 수천 개면 나눠서 보여준다. 방금 보던 항목이 뒤쪽에 있으면 맨 위로 올려 바로 보이게 한다
     const seen = finding ? -1 : all.findIndex((i) => i.path === f.focus);
     const shown = seen >= f.shown ? [all[seen], ...all.slice(0, f.shown)] : all.slice(0, f.shown);
+    const cards = zoomPx('sheet') > 0;
     const rows = shown.flatMap((it) => {
       const on = covered(it.path);
       const deep = it.path.slice(f.path.length + 1, -it.name.length - 1); // 검색으로 찾은 것이 이 폴더의 어디에 있는지
       const enter = it.isDir && !it.pack;
       const key = rangeKey(it.path, { path: it.path }, (v) => flip(it, v));
+      const box = h('input', { type: 'checkbox', checked: on, disabled: !!it.reason, 'aria-label': `${it.name} 선택`, 'data-key': key, onclick: (e) => e.stopPropagation(), onkeydown: (e) => foldKey(e, 'sheet', it), onchange: (e) => { const v = e.target.checked; rangePick(key, v); flip(it, v); paintFolder(); } });
+      if (cards) {
+        const badge = [it.path === f.focus && !on ? h('span', { class: 'keep repo' }, '방금 보던 항목') : null, insideBadge('sheet', it), it.repoDir && !f.repo ? h('span', { class: 'keep repo', title: REPO_WHY }, '프로젝트 폴더') : null, it.copy ? h('span', { class: 'keep', title: '내용이 똑같은 파일이 다른 폴더에도 있어요.' }, '사본 있음') : null];
+        return [bigCard(it, { name: it.name }, on, box, badge, { view: 'sheet', cls: it.path === f.focus ? ' here' : '', open: enter && iconBtn('open', '이 폴더 열기', () => openFolder(it.path)), sub: it.reason || (finding && (deep ? deep.split('/').join(' › ') : '이 폴더 바로 안')) })];
+      }
       return [h('label', { class: 'row' + (on ? ' picked' : '') + (it.path === f.focus ? ' here' : ''), ondblclick: (e) => { e.preventDefault(); if (enter) openFolder(it.path); else preview(it.path); } },
-        h('input', { type: 'checkbox', checked: on, disabled: !!it.reason, 'aria-label': `${it.name} 선택`, 'data-key': key, onclick: (e) => e.stopPropagation(), onkeydown: (e) => foldKey(e, 'sheet', it), onchange: (e) => { const v = e.target.checked; rangePick(key, v); flip(it, v); paintFolder(); } }),
+        box,
         folds && twist('sheet', it, 0), thumb(it.path, enter),
         h('div', { class: 'file' }, h('div', { class: 'name', title: it.path }, it.name), it.reason ? h('div', { class: 'dir', title: it.reason }, it.reason) : finding && h('div', { class: 'dir' }, deep ? deep.split('/').join(' › ') : '이 폴더 바로 안')),
         it.path === f.focus && !on ? h('span', { class: 'keep repo' }, '방금 보던 항목') : null,
@@ -1249,7 +1343,7 @@
         h('span', { class: 'tile ghost' }, icon('open')),
         h('div', { class: 'text' }, h('h2', { title: f.path }, word(here)),
           h('div', { class: 'sub num' }, finding ? `검색 결과 ${nf.format(all.length)}개${SEEK.sheet.busy ? ' · 안쪽 폴더까지 찾는 중' : ''}` : folderSub())),
-        old ? null : folderSearch(), iconBtn('x', '닫기', closeFolder)),
+        old ? null : [folderZoom(), folderSearch()], iconBtn('x', '닫기', closeFolder)),
       h('div', { class: 'cmdrow' },
         h('nav', { class: 'crumbs', 'aria-label': '폴더 위치' }, f.crumbs.map((c, i) => [i > 0 && icon('chev'), h('button', { disabled: i === f.crumbs.length - 1, title: c.path, onclick: () => openFolder(c.path, f.path) }, word(c))])),
         h('span', { class: 'grow' }), h('span', { class: 'flbl' }, '정렬'),
@@ -1260,7 +1354,7 @@
         h('span', { class: 'grow' }),
         h('div', { class: 'info num' + (n ? '' : ' none'), 'aria-live': 'polite' }, h('b', {}, n ? `${nf.format(n)}개 선택` : '고른 항목 없음'), n > 0 && h('span', {}, fmt(pickedSize))),
         h('button', { class: 'btn small' + (n ? ' primary' : ''), id: 'folderPickBtn', 'data-cmd': 'fo-trash', disabled: !n || S.busy, onclick: () => trashInFolder() }, icon('trash'), S.busy ? '옮기는 중…' : '휴지통으로 이동')),
-      h('div', { class: 'sheet-list' }, rows, !rows.length && h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, !finding ? '이 폴더는 비어 있어요' : SEEK.sheet.busy ? '안쪽 폴더까지 찾고 있어요' : `"${f.q.trim()}"에 맞는 이름이 이 폴더 안에 없어요`))),
+      h('div', { class: 'sheet-list' }, cards && rows.length ? h('div', { class: 'pgrid' }, rows) : rows, !rows.length && h('div', { class: 'cell' }, h('div', { class: 'text' }, h('div', { class: 't' }, !finding ? '이 폴더는 비어 있어요' : SEEK.sheet.busy ? '안쪽 폴더까지 찾고 있어요' : `"${f.q.trim()}"에 맞는 이름이 이 폴더 안에 없어요`))),
         extra > 0 && all.length <= f.shown && h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(extra)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`),
         finding && SEEK.sheet.cut && h('p', { class: 'foot inpane' }, '파일이 아주 많아 일부만 살펴봤어요. 더 안쪽 폴더를 열어서 찾아 주세요.'),
         all.length > f.shown && h('div', { class: 'cat-more' }, h('span', { class: 'num' }, `${nf.format(all.length)}개 가운데 ${nf.format(f.shown)}개`), h('button', { class: 'btn small', id: 'folderMore', onclick: () => { f.shown += 300; paintFolder(); } }, `${nf.format(Math.min(300, all.length - f.shown))}개 더 보기`)),
@@ -1763,24 +1857,28 @@
   }
 
   const moreHits = (sec) => h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(sec.more)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`);
+  /** 그림으로 볼 것이 있는 묶음인지. 앱이 쌓아 둔 임시 폴더뿐인 묶음은 크게 해도 볼 것이 없어 목록으로 둔다 */
+  const hasPics = (sec) => sec.safety !== 'safe' || sec.items.some((i) => !canUnfold(i));
   // ---------- 보기 1: 목록 ----------
   function viewList(secs, kind) {
     const gone = goneFn();
     const out = [];
     if (kind === 'dups') {
       out.push(h('p', { class: 'lead' }, '내용이 한 글자도 다르지 않은 파일끼리 묶었어요. 어디에 있는 파일을 지울지 고르세요. 묶음마다 하나는 꼭 남아요.'),
-        h('div', { class: 'headbar' }, sortHead(false)));
+        h('div', { class: 'headbar' + (zoomPx() ? ' big' : '') }, sortHead(false)));
       for (const sec of secs.slice(0, S.dupShown)) {
         const picked = sec.items.filter((f) => gone(f.path)).length;
         const g = sec.group;
-        out.push(h('section', { class: 'box group', 'data-sec': sec.id },
+        const big = zoomPx() > 0;
+        const rows = sec.items.map((it) => fileRow(sec, it, gone(it.path), false, big));
+        out.push(h('section', { class: 'box group' + (big ? ' big' : ''), 'data-sec': sec.id },
           h('div', { class: 'group-head' },
-            thumb(sec.thumbPath, false, 'lg'),
+            !big && thumb(sec.thumbPath, false, 'lg'),
             h('div', { class: 'text' }, h('div', { class: 'title', title: sec.title }, sec.title),
               h('div', { class: 'sub num', title: sec.total ? null : '맥은 파일을 복사할 때 내용을 새로 쓰지 않고 원본과 공간을 나눠 써요. 그런 사본은 지워도 공간이 늘지 않아요.' },
                 picked ? h('b', {}, `${nf.format(picked)}개 · ${fmt(picked * g.size)} 선택됨`) : `${sec.sub} · ${sec.total ? `${fmt(sec.total)} 절약` : '지워도 공간은 그대로'}`)),
             groupActs(g.files, '개', { off: g.files.every((f) => f.repo || f.path === g.keep), title: '원본으로 보이는 것만 남기고 골라요', run: () => { pickGroupCopies(g, 'keep'); render(); } })),
-          sec.items.map((it) => fileRow(sec, it, gone(it.path), false))));
+          big ? h('div', { class: 'gbody' }, h('div', { class: 'pshot', title: '두 번 누르면 크게 볼 수 있어요', ondblclick: () => preview(sec.thumbPath) }, thumb(sec.thumbPath, false, 'ph', zoomRes()), h('span', { class: 'pacts' }, iconBtn('eye', '미리보기', () => preview(sec.thumbPath)))), h('div', { class: 'grows' }, rows)) : rows));
       }
       if (secs.length <= S.dupShown && S.result.summary.dupHidden > 0 && !narrowed(kind)) {
         out.push(h('p', { class: 'foot num' }, `용량을 많이 차지하는 묶음부터 보여드렸어요. 나머지 ${nf.format(S.result.summary.dupHidden)}개 묶음은 여기를 정리하고 다시 검사하면 나타나요.`));
@@ -1806,9 +1904,12 @@
         const body = h('div', { class: 'cat-body' + (S.justOpened === sec.id ? ' opening' : '') }); // 펼칠 때만 움직인다. 줄을 고를 때마다 목록이 깜빡이면 안 된다
         if (sec.action === 'emptyTrash') body.append(trashActions());
         else {
-          body.append(secHeadTools(sec, gone), sortHead(true, '이름', sec.folds));
+          const cards = zoomPx() && hasPics(sec);
+          body.append(secHeadTools(sec, gone), cards ? '' : sortHead(true, '이름', sec.folds));
           const shown = S.catShown[sec.id] || 30;
-          for (const it of sec.items.slice(0, shown)) body.append(...[fileRow(sec, it, gone(it.path), true)].flat());
+          const list = sec.items.slice(0, shown);
+          if (cards) body.append(h('div', { class: 'pgrid' }, list.map((it) => { const on = gone(it.path); return bigCard(it, { name: it.label, dir: it.sub }, on, checkbox(sec, it, on), [!on && it.repo ? repoBadge(zoomPx() < 210) : null, insideBadge('reco', it)]); })));
+          else for (const it of list) body.append(...[fileRow(sec, it, gone(it.path), true)].flat());
           if (sec.items.length > shown) {
             body.append(h('div', { class: 'cat-more' }, h('button', { class: 'btn small', onclick: () => { S.catShown[sec.id] = shown + 100; renderMain(); } }, `${nf.format(sec.items.length - shown)}개 더 보기`)));
           } else if (sec.more > 0) body.append(moreHits(sec));
@@ -1821,21 +1922,21 @@
     return out;
   }
   /** 이름 칸. 중복 묶음에서는 경로를 한 줄로 쓰고 서로 다른 부분(마지막 폴더)만 진하게 한다. */
-  function nameCell(sec, it) {
+  function nameCell(sec, it, badge) {
     if (!sec.group) return h('div', { class: 'file' }, h('div', { class: 'name', title: it.path }, it.label), h('div', { class: 'dir' }, it.sub));
     return h('div', { class: 'file one' },
       h('span', { class: 'name', title: it.path }, h('span', { class: 'pre' }, it.pre), it.leaf),
-      h('span', { class: 'chip' }, it.sub));
+      badge ? h('span', { class: 'under' }, h('span', { class: 'chip' }, it.sub), badge) : h('span', { class: 'chip' }, it.sub));
   }
-  function fileRow(sec, it, on, showThumb) {
+  function fileRow(sec, it, on, showThumb, tight) {
     const fold = !sec.group && canUnfold(it);
     const row = h('label', { class: 'row' + (on ? ' picked' : ''), ondblclick: (e) => { e.preventDefault(); if (fold) unfold('reco', it); else preview(it.path); } },
       checkbox(sec, it, on),
       sec.folds && twist('reco', it, 0),
       showThumb && thumb(it.path, it.isDir && !it.pack),
-      nameCell(sec, it),
+      nameCell(sec, it, tight && keepBadge(it, on)),
       insideBadge('reco', it),
-      keepBadge(it, on),
+      !tight && keepBadge(it, on),
       h('span', { class: 'acts' }, !it.isDir && iconBtn('eye', '미리보기', () => preview(it.path)), openBtn(it), iconBtn('leave', 'Finder에서 보기', () => api.reveal(it.path))),
       h('span', { class: 'kind' }, it.kind),
       h('span', { class: 'date num' }, fmtDate(it.mtimeMs)),
@@ -1860,7 +1961,7 @@
   function detail(sec, it, on, big) {
     if (!it) return h('div', { class: 'detail empty-detail' }, sec && sec.action ? trashActions() : h('p', {}, '항목을 선택하면 자세히 볼 수 있어요.'));
     return h('div', { class: 'detail' + (big ? ' big' : '') },
-      h('div', { class: 'stage', ondblclick: () => preview(it.path) }, thumb(it.path, it.isDir, 'xl', 512)),
+      h('div', { class: 'stage', ondblclick: () => (canUnfold(it) ? openFolder(it.path) : preview(it.path)) }, canUnfold(it) ? folderThumb(it.path, 'xl', 760) : thumb(it.path, it.isDir, 'xl', 512)),
       h('div', { class: 'meta' },
         h('div', { class: 'dname', title: it.path }, it.name),
         h('dl', {},
@@ -1933,8 +2034,8 @@
       const on = gone(x.i.path);
       strip.append(h('button', {
         class: 'cellthumb' + (on ? ' picked' : ''), role: 'option', 'aria-selected': String(x === here), title: x.i.name,
-        onclick: (e) => (e.shiftKey ? rangeTo(kind, flat, here.i, x) : pick(kind, x.s.id, x.i.path)), ondblclick: () => preview(x.i.path),
-      }, thumb(x.i.path, x.i.isDir, 'md', 144), on && h('span', { class: 'tick' }, icon('check'))));
+        onclick: (e) => (e.shiftKey ? rangeTo(kind, flat, here.i, x) : pick(kind, x.s.id, x.i.path)), ondblclick: () => (canUnfold(x.i) ? openFolder(x.i.path) : preview(x.i.path)),
+      }, canUnfold(x.i) ? folderThumb(x.i.path, 'md', 144) : thumb(x.i.path, x.i.isDir, 'md', 144), on && h('span', { class: 'tick' }, icon('check'))));
     }
     return [h('div', { class: 'browser gallery' },
         here ? detail(here.s, here.i, gone(here.i.path), true) : detail(null, null, false, true),
@@ -2000,15 +2101,20 @@
       h('button', { 'data-mode': m, title: `${label}으로 보기`, 'aria-label': `${label}으로 보기`, onclick: () => setMode(m) }, icon(ic))));
   }
   // ---------- 미리보기 크기 조절 ----------
-  // 사진 · 파일 종류 탭에서 막대를 끌거나 트랙패드를 두 손가락으로 벌리면 미리보기가 커진다. 탭마다 따로 기억한다.
-  // 파일 종류 탭은 맨 왼쪽이면 지금처럼 목록이고, 키우면 카드로 바뀐다.
-  const ZOOM = { photos: 8, types: 0 };
+  // 막대를 끌거나 트랙패드를 두 손가락으로 벌리면 미리보기가 커진다. 탭과 폴더 화면마다 따로 기억한다.
+  // 사진 탭이 아니면 맨 왼쪽이 목록이고, 키우면 카드로 바뀐다. 중복 파일은 묶음마다 그림이 하나라, 그 그림이 커진다.
+  const ZOOM = { photos: 8, types: 0, dups: 0, reco: 0, sheet: 0 };
   try { const v = JSON.parse(localStorage.getItem('zoom')); for (const k of Object.keys(ZOOM)) if (v && v[k] >= 0 && v[k] <= 100) ZOOM[k] = v[k]; } catch { /* 기본값 사용 */ }
-  const zoomable = () => browsing() && (S.view === 'photos' || S.view === 'types');
+  const zoomable = () => browsing() && S.view in ZOOM && (oneView() || S.mode === 'list');
   /** 카드 한 장의 너비. 0이면 목록 */
-  const zoomPx = () => (S.view === 'types' ? (ZOOM.types < 4 ? 0 : 130 + ZOOM.types * 4.5) : 136 + ZOOM.photos * 7);
+  function zoomPx(view = S.view) {
+    if (view === 'photos') return 136 + ZOOM.photos * 7;
+    if (!(ZOOM[view] >= 4)) return 0;
+    if (view === 'dups') return 130 + ZOOM.dups / 100 * (Math.min(980, $('main').clientWidth - 60) * .4 - 130); // 옆에 놓인 위치 줄에서 이름이 가려지지 않는 만큼만
+    return 130 + ZOOM[view] * 4.5;
+  }
   /** 받아 올 그림의 크기. 크게 볼 때만 큰 그림을 만든다 */
-  const zoomRes = () => { const px = zoomPx(); return px <= 240 ? 360 : px <= 380 ? 760 : 1280; };
+  const zoomRes = (view = S.view) => { const px = zoomPx(view); return px <= 240 ? 360 : px <= 380 ? 760 : 1280; };
   const applyZoom = () => document.documentElement.style.setProperty('--pz', `${Math.round(zoomPx() || 200)}px`);
   let zoomQueued = null;
   function setZoom(v, done) {
@@ -2025,15 +2131,40 @@
       if (was[0] !== !zoomPx() || was[1] !== zoomRes()) renderMain(); else syncZoom();
       backToPlace(place);
     });
-    if (done) { try { localStorage.setItem('zoom', JSON.stringify({ ...ZOOM, [view]: v })); } catch { /* 저장 못 해도 괜찮음 */ } }
+    if (done) saveZoom(view, v);
   }
+  function saveZoom(view, v) { try { localStorage.setItem('zoom', JSON.stringify({ ...ZOOM, [view]: v })); } catch { /* 저장 못 해도 괜찮음 */ } }
   function syncZoom() {
-    const el = $('zoom');
-    if (!zoomable()) return;
-    const v = ZOOM[S.view];
+    if (zoomable()) showZoom($('zoom'), S.view);
+  }
+  function showZoom(el, view) {
+    const v = ZOOM[view]; const px = zoomPx(view);
     if (Math.abs(Number(el.value) - v) >= 1) el.value = String(Math.round(v));
     el.style.setProperty('--at', `${v}%`);
-    el.setAttribute('aria-valuetext', zoomPx() ? `${Math.round(zoomPx())}픽셀` : '목록');
+    el.setAttribute('aria-valuetext', px ? `${Math.round(px)}픽셀` : '목록');
+  }
+  /** 폴더 화면의 크기 막대. 위쪽 막대와 똑같이 생기고 똑같이 움직인다. 검색 칸처럼 한 번만 만든다 */
+  function folderZoom() {
+    const f = FO;
+    if (f.zoom) return f.zoom;
+    let queued = null;
+    const set = (v, done) => {
+      v = Math.max(0, Math.min(100, v));
+      cancelAnimationFrame(queued);
+      queued = requestAnimationFrame(() => {
+        if (FO !== f) return;
+        const was = [!zoomPx('sheet'), zoomRes('sheet')];
+        ZOOM.sheet = v; fit();
+        if (was[0] !== !zoomPx('sheet') || was[1] !== zoomRes('sheet')) paintFolder();
+      });
+      if (done) saveZoom('sheet', v);
+    };
+    const el = h('input', { type: 'range', id: 'sheetZoom', min: '0', max: '100', step: '1', value: String(ZOOM.sheet), title: '끌어서 미리보기 크기 조절', 'aria-label': '미리보기 크기', oninput: () => set(Number(el.value)), onchange: () => set(Number(el.value), true) });
+    const fit = () => { showZoom(el, 'sheet'); f.root.style.setProperty('--pz', `${Math.round(zoomPx('sheet') || 200)}px`); };
+    f.root.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); set(ZOOM.sheet - e.deltaY * .6, true); } }, { passive: false });
+    f.zoom = h('div', { class: 'zoom' }, iconBtn(ZOOM_ICON, '미리보기 작게', () => set(ZOOM.sheet - 20, true)), el, iconBtn(ZOOM_ICON, '미리보기 크게', () => set(ZOOM.sheet + 20, true)));
+    fit();
+    return f.zoom;
   }
   function initZoom() {
     const el = $('zoom');
@@ -2046,6 +2177,7 @@
     $('main').addEventListener('wheel', (e) => { if (e.ctrlKey && zoomable()) { e.preventDefault(); setZoom(ZOOM[S.view] - e.deltaY * .6, true); } }, { passive: false });
   }
   const ZOOM_ICON = 'image';
+  window.addEventListener('resize', () => { if (zoomable()) applyZoom(); });
   function renderTools() {
     $('tbTools').hidden = !browsing();
     $('zoomBox').hidden = !zoomable();
@@ -2586,15 +2718,16 @@
       !on && f.repo ? repoBadge(zoomPx() < 210) : !on && f.path === g.keep ? h('span', { class: 'keep', title: '화소가 가장 많고 용량이 큰 사진이에요. 초점이나 표정은 판단하지 못하니 직접 확인해 주세요.' }, '남길 사진으로 추천') : null);
   }
   /** 미리보기를 크게 보여주는 카드. 크기는 위쪽의 크기 조절 막대를 따른다 */
-  function bigCard(f, s, on, box, badge) {
-    return h('label', { class: 'pcard' + (on ? ' picked' : ''), ondblclick: (e) => { e.preventDefault(); preview(f.path); } },
-      h('div', { class: 'pshot' }, thumb(f.path, false, 'ph', zoomRes()), box,
-        h('span', { class: 'pacts' }, iconBtn('eye', '미리보기', () => preview(f.path)), openBtn(f), iconBtn('leave', 'Finder에서 보기', () => api.reveal(f.path)))),
+  function bigCard(f, s, on, box, badge, { view = S.view, cls = '', open = openBtn(f), sub = s.dir } = {}) {
+    const fold = canUnfold(f);
+    return h('label', { class: 'pcard' + (on ? ' picked' : '') + cls, ondblclick: (e) => { e.preventDefault(); if (fold) openFolder(f.path); else preview(f.path); } },
+      h('div', { class: 'pshot' }, fold ? folderThumb(f.path, 'ph', zoomRes(view)) : thumb(f.path, false, 'ph', zoomRes(view)), box,
+        h('span', { class: 'pacts' }, !fold && !f.isDir && iconBtn('eye', '미리보기', () => preview(f.path)), open, iconBtn('leave', 'Finder에서 보기', () => api.reveal(f.path)))),
       h('div', { class: 'pmeta' },
         h('div', { class: 'name', title: f.path }, s.name),
         f.w ? [h('div', { class: 'd num' }, `${nf.format(f.w)}×${nf.format(f.h)} · ${fmt(f.size)}`), h('div', { class: 'd num' }, fmtDate(f.mtimeMs))]
-          : h('div', { class: 'd num' }, [fmt(f.size), fmtDate(f.mtimeMs)].filter(Boolean).join(' · ')),
-        h('div', { class: 'd', title: s.dir }, s.dir), badge));
+          : h('div', { class: 'd num' }, fold && '폴더 · ', h('span', { 'data-p': f.path }, f.size == null ? '재는 중' : fmt(f.size)), fmtDate(f.mtimeMs) && ` · ${fmtDate(f.mtimeMs)}`),
+        sub && h('div', { class: 'd', title: sub }, sub), badge));
   }
   function viewPhotos() {
     if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에서 사진을 비교할 수 있어요.')];
@@ -2668,7 +2801,7 @@
   function renderMain() {
     const main = $('main');
     RANGE.reg.clear();
-    if (S.view === 'photos' || S.view === 'types') applyZoom();
+    if (S.view in ZOOM) applyZoom();
     const top = main.scrollTop;
     const scrolls = {};
     for (const el of main.querySelectorAll('[data-scroll]')) scrolls[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];

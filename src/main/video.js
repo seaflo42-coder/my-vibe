@@ -1,21 +1,24 @@
 'use strict';
-// 맥이 그리지 못하는 동영상(webm · mkv)의 한 장면을 뽑고, 앱 안에서 재생할 수 있게 한다.
-// 앱에 들어 있는 크롬 재생 엔진을 쓰므로 따로 설치할 것이 없다. 파일은 읽기만 한다.
-const { BrowserWindow, protocol } = require('electron');
+// 맥이 그리지 못하는 동영상의 한 장면을 뽑고, 앱 안에서 재생할 수 있게 한다. 파일은 읽기만 한다.
+// - webm · mkv · f4v: 앱에 들어 있는 크롬 재생 엔진으로. 안 되면 아래 해독기로
+// - avi · wmv · flv 같은 옛날 형식: 말끔에 넣은 해독기(decoder)로
+const { BrowserWindow, protocol, nativeImage } = require('electron');
+const { Worker } = require('worker_threads');
 const crypto = require('crypto');
 const fsp = require('fs/promises');
 const path = require('path');
 
 const SCHEME = 'malkkeum-video';
-const EXTS = new Set(['webm', 'mkv']);
-const MIME = { webm: 'video/webm', mkv: 'video/x-matroska' };
+const MIME = { webm: 'video/webm', mkv: 'video/x-matroska', f4v: 'video/mp4' };
+const OLD = new Set('avi divx wmv asf flv ogv mpg mpeg m2v vob rm rmvb mts m2ts m2t ts mod tod'.split(' '));
+const MAYBE = new Set(['ts', 'm2t', 'mod', 'tod', 'rm']); // 다른 뜻으로도 쓰는 확장자(.ts는 프로그램 코드). 열어 보고 동영상일 때만 다룬다
 const BIG = 1280; // 한 번만 뽑아 두고 작은 그림은 줄여서 쓴다
 const LIMIT = 12000; // 한 파일에 쓰는 시간
 const REST = 20000; // 할 일이 없으면 숨은 창을 닫아 메모리를 돌려준다
 const KEEP = 48e6; // 기억해 두는 장면의 용량
 
 const extOf = (p) => path.extname(p).slice(1).toLowerCase();
-const isVideo = (p) => EXTS.has(extOf(p));
+const isVideo = (p) => { const x = extOf(p); return x in MIME || OLD.has(x); };
 
 // ---------- 파일 건네기 ----------
 // 화면에는 경로가 아니라 한 번 쓰는 이름표만 준다. 이름표가 없는 파일은 읽을 수 없다
@@ -129,7 +132,7 @@ function quit() {
   stop();
   for (const j of line.splice(0)) j.done(null);
   cut = busy;
-  close();
+  drop(); close();
 }
 function close() {
   clearTimeout(rest);
@@ -167,16 +170,43 @@ async function work() {
   busy = true; clearTimeout(rest);
   while (line.length) {
     const job = line.pop(); // 방금 화면에 나온 것부터
-    const data = await grab(job.p);
+    let data = extOf(job.p) in MIME ? await grab(job.p) : null;
+    if (!data && !cut) data = await decode(job.p).catch(() => null);
     if (cut) { cut = false; job.done(null); continue; } // 도중에 닫힌 것은 '뽑을 수 없음'으로 적어 두지 않는다
     shots.set(job.key, data); bytes += data ? data.length : 0;
     while (bytes > KEEP || shots.size > 3000) { const [k, d] = shots.entries().next().value; shots.delete(k); bytes -= d ? d.length : 0; }
     job.done(data);
   }
   busy = false;
-  rest = setTimeout(close, REST); rest.unref();
+  rest = setTimeout(() => { close(); drop(); }, REST); rest.unref();
 }
 const waiting = new Map(); // 같은 파일을 크기만 달리 부탁하면 한 번만 뽑는다
+// ---------- 해독기 ----------
+let desk = null; // 한 장면을 뽑는 작업자
+let handed = null; // 맡긴 일이 끝나면 부를 것
+function drop() { const w = desk; desk = null; if (w) w.terminate(); if (handed) handed(null); }
+/** 해독기로 한 장면. 오래 걸리면 작업자를 끄고 포기한다 */
+async function decode(p) {
+  if (!desk) {
+    const w = desk = new Worker(path.join(__dirname, 'decoder/worker.js'), { workerData: { mode: 'still' } });
+    w.unref();
+    w.on('message', (v) => { if (desk === w && handed) handed(v); });
+    for (const e of ['error', 'exit']) w.on(e, () => { if (desk === w) drop(); });
+  }
+  const s = await new Promise((done) => {
+    const timer = setTimeout(drop, LIMIT);
+    handed = (v) => { clearTimeout(timer); handed = null; done(v); };
+    desk.postMessage({ path: p, max: BIG });
+  });
+  return s ? nativeImage.createFromBitmap(Buffer.from(s.data), { width: s.w, height: s.h }).toJPEG(86) : null;
+}
+/** 방송용 동영상은 188(또는 192)바이트마다 같은 표시가 있다. 프로그램 코드(.ts)를 헛되이 열지 않는다 */
+async function beats(p) {
+  const f = await fsp.open(p, 'r').catch(() => null);
+  if (!f) return false;
+  try { const b = Buffer.alloc(400); await f.read(b, 0, 400, 0); return (b[0] === 0x47 && b[188] === 0x47) || (b[4] === 0x47 && b[196] === 0x47); } catch { return false; } finally { await f.close().catch(() => {}); }
+}
+
 /** 동영상의 한 장면(JPEG). 읽을 수 없는 동영상이면 null */
 async function still(p) {
   if (!isVideo(p)) return null;
@@ -184,22 +214,38 @@ async function still(p) {
   if (!st || !st.isFile() || !st.size || st.blocks === 0) return null; // iCloud에만 있는 파일은 내려받지 않는다
   const key = `${st.size}:${st.mtimeMs}:${p}`;
   if (shots.has(key)) return shots.get(key);
+  if (extOf(p) === 'ts' && !(await beats(p))) return null;
   if (!waiting.has(key)) waiting.set(key, new Promise((done) => { line.push({ p, key, done }); work(); }).finally(() => waiting.delete(key)));
   return waiting.get(key);
 }
 
 // ---------- 앱 안에서 재생 ----------
 let playing = null;
-/** 재생할 주소와, 소리가 나오지 않는 형식인지. 한 번에 한 파일만 재생한다 */
+/** 재생할 방법. url이 있으면 크롬 엔진, 없으면 해독기로 튼다. quiet는 크롬 엔진이 소리를 못 내는 파일. 한 번에 한 파일만 재생한다 */
 async function play(p) {
   stop();
   const st = await fsp.stat(p).catch(() => null);
   if (!st || !st.isFile() || !st.size || st.blocks === 0) return null;
+  if (!(extOf(p) in MIME)) return MAYBE.has(extOf(p)) && !(await still(p)) ? null : { url: null, quiet: false };
   playing = pass(p);
   return { url: playing.url, quiet: await quiet(p) };
 }
-function stop() { if (playing) passes.delete(playing.id); playing = null; }
-/** 돌비 · DTS 소리만 든 파일은 화면만 나온다. 미리 알려 주려고 앞부분에 적힌 소리 형식을 본다 */
+const films = new Map(); // 번호 → 풀고 있는 작업자
+/** 해독기로 풀기 시작한다. 푼 그림과 소리는 to로 보낸다. want: 2 소리만, 3 그림과 소리 */
+function film(id, p, want, to) {
+  const w = new Worker(path.join(__dirname, 'decoder/worker.js'), { workerData: { mode: 'play', path: p, want: want === 2 ? 2 : 3 } });
+  w.unref(); films.set(id, w);
+  w.on('message', (m) => { if (films.get(id) === w) to({ id, ...m }); });
+  w.on('error', () => { if (films.get(id) === w) { films.delete(id); to({ id, t: 'cannot' }); } });
+}
+function ask(id, m) { const w = films.get(id); if (w) w.postMessage(m); }
+function endFilm(id) { const w = films.get(id); films.delete(id); if (w) w.terminate(); }
+function stop() {
+  if (playing) passes.delete(playing.id);
+  playing = null;
+  for (const id of [...films.keys()]) endFilm(id);
+}
+/** 돌비 · DTS 소리만 든 파일은 크롬 엔진이 소리를 못 낸다. 앞부분에 적힌 소리 형식을 본다 */
 async function quiet(p) {
   const f = await fsp.open(p, 'r').catch(() => null);
   if (!f) return false;
@@ -211,4 +257,4 @@ async function quiet(p) {
   } catch { return false; } finally { await f.close().catch(() => {}); }
 }
 
-module.exports = { isVideo, start, still, play, stop, quit };
+module.exports = { isVideo, start, still, play, film, ask, endFilm, stop, quit };
