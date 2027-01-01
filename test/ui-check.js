@@ -17,6 +17,7 @@ const { _electron: electron } = require('playwright-core');
 const { makeHome, photoSet } = require('./fixture');
 const { lookFiles, clip } = require('./embed');
 const { checkTabs, TAB_PARTS } = require('./tabs');
+const { checkAgain } = require('./again');
 const { checkMap, makeRoot } = require('./map');
 const { checkMove, makeDisks } = require('./moveout');
 const { checkWatch, space } = require('./watch');
@@ -102,12 +103,13 @@ async function run(part) {
     await shot('1-home');
     const watch = (p) => { p.on('pageerror', (e) => errors.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); }); };
     const snap = async (name, p = page) => { if (shots) await p.screenshot({ path: path.join(shots, name + '.png') }); };
-    if (part === 'map') app = await checkMap({ launch, first: app, home, settle, watch, shot: snap });
+    if (part === 'map') app = await checkMap({ launch, first: app, root, home, settle, watch, shot: snap });
     else if (part === 'watch') app = await checkWatch({ launch, first: app, home, file, feed, settle, watch, shot: snap });
     else {
       await page.click('#scanBtn');
       await page.waitForSelector('.summary', { timeout: 60000 });
     }
+    if (part === 'again') app = await checkAgain({ launch, first: app, home, settle, watch, shot: snap });
     if (part === 'ai') await checkAi({ page, home, ai, shot: snap, settle });
     if (part === 'ways') await checkWays({ app, page, home, shot: snap, settle });
     if (part === 'move') await checkMove({ app, home, vols, shot, settle });
@@ -480,7 +482,7 @@ async function run(part) {
   }
 }
 // 한 번에 네 개까지만 띄운다 (컴퓨터가 버거우면 기다리는 시간이 넘쳐 엉뚱하게 실패한다)
-const parts = (process.env.UI_PART || 'clean,more,map,ways,ai,move,watch,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
+const parts = (process.env.UI_PART || 'clean,more,map,ways,ai,again,move,watch,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
 // 한 묶음이 실패해도 나머지는 끝까지 돌려, 무엇이 되고 무엇이 안 되는지 한 번에 알 수 있게 한다
 const failed = [];
 const work = async () => { while (parts.length) { const part = parts.shift(); try { await run(part); } catch (e) { failed.push(part); console.error(`UI 확인 실패 (${part})`, e); } } };

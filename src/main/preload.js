@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('api', {
   onFilm: on('film:data'),
   openTrash: () => ipcRenderer.invoke('trash:open'),
   emptyTrash: () => ipcRenderer.invoke('trash:empty'),
+  canSee: () => ipcRenderer.invoke('app:canSee'),
   openPrivacySettings: () => ipcRenderer.invoke('app:openPrivacySettings'),
   openAutomationSettings: () => ipcRenderer.invoke('app:openAutomationSettings'),
   typesList: (o) => ipcRenderer.invoke('types:list', o),

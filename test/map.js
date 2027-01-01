@@ -49,6 +49,13 @@ async function checkMap(o) {
   assert.strictEqual(await page.locator('#spots').count(), 0, '처음에는 견줄 기록이 없다'); assert.ok((await page.locator('.foot').last().innerText()).includes('다음에 다시 재면'));
   await sound('종류별'); await shot('20-map');
 
+  // 1-1. 지도를 잰 뒤에 지워진 앱: 그림을 만들 수 없어도 앱이 꺼지지 않는다 (맥에서 통째로 꺼진 적이 있다)
+  const gone = path.join(o.root, 'Applications/영상 편집기.app'); fs.renameSync(gone, `${gone}.치움`);
+  await enter('앱'); await settle(600); await shot('20b-map-apps');
+  for (const px of [32, 72, 128, 160, 320, 1280]) { const u = await page.evaluate(([p, n]) => window.api.thumb(p, n), [gone, px]); assert.ok(u === null || u.startsWith('data:image/'), `${px}`); }
+  assert.ok(await page.locator('.maplist .mrow').count() > 0, '앱이 살아 있음');
+  fs.renameSync(`${gone}.치움`, gone); await page.click('.crumbs button >> nth=0'); await page.waitForFunction(() => document.querySelectorAll('.crumbs button').length === 1);
+
   // 2. 정렬은 짝이 있고, 고르면 정말 그 순서가 된다
   await page.click('[data-menu="sort"]'); await page.waitForSelector('.menu');
   const menu = (await page.locator('.menu .mlabel').allInnerTexts()).map((x) => x.trim());

@@ -453,8 +453,11 @@ ipcMain.handle('files:thumb', async (_e, p, size) => {
     const img = nativeImage.createFromPath(p); // 개발용 환경(리눅스)에서도 사진은 사진으로 보이게
     if (!img.isEmpty()) return url(img.resize({ width: Math.min(px, img.getSize().width) }));
   }
+  // 여기까지 오는 것은 그사이 없어졌거나 볼 권한이 없는 파일이다.
+  // 맥에서 'large'를 부탁하면 오류가 나는 것이 아니라 앱이 통째로 꺼진다. 32점 아이콘을 크게 늘리면 흐리므로 큰 자리에는 말끔의 그림을 쓴다
+  if (IS_MAC && px > 160) return null;
   try {
-    const img = await app.getFileIcon(p, { size: px > 100 ? 'large' : 'normal' });
+    const img = await app.getFileIcon(p, { size: IS_MAC || px <= 100 ? 'normal' : 'large' });
     return img.isEmpty() ? null : img.toDataURL();
   } catch {
     return null;
@@ -1021,6 +1024,9 @@ ipcMain.handle('way:open', async (_e, id) => {
 ipcMain.handle('app:copy', (_e, s) => { clipboard.writeText(String(s).slice(0, 300)); return true; });
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
+
+// 맥은 '전체 디스크 접근 권한'이 있어야만 휴지통을 보여 준다. 그래서 휴지통을 읽어 보면 그 권한이 켜졌는지 바로 알 수 있다
+ipcMain.handle('app:canSee', () => fsp.readdir(path.join(HOME, '.Trash')).then(() => true, (e) => e.code === 'ENOENT'));
 
 ipcMain.handle('app:openPrivacySettings', async () => {
   if (process.platform === 'darwin') {

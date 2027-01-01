@@ -253,10 +253,18 @@
   }
 
   // ---------- ① 검사 ----------
+  /** 고른 것이 있으면 한 번 묻고 다시 검사한다. 지금 보던 탭에 그대로 머문다 */
+  async function rescan() {
+    if (S.scanning || S.busy || $('modalRoot').childElementCount) return;
+    const n = S.selected.size;
+    if (n && !(await modal({ glyph: 'again', title: '다시 검사할까요?', body: `고른 ${nf.format(n)}개의 선택이 풀려요. 파일은 지워지지 않아요.`, confirm: '다시 검사' }))) return;
+    startScan();
+  }
   async function startScan() {
     if (S.scanning || S.busy) return;
+    S.had = !!S.result; // 중단하거나 실패하면 지난 결과로 되돌린다
     S.scanning = true; S.restoring = false; S.scannedAt = null; S.error = null; S.result = null; S.done = null; resetPhotos(); S.progress = { phase: 'walk', files: 0 };
-    S.selected.clear(); S.dupShown = 40; S.catShown = {}; S.view = 'home'; S.animate = true;
+    S.selected.clear(); S.dupShown = 40; S.catShown = {}; if (!['dups', 'reco', 'types', 'photos'].includes(S.view)) S.view = 'home'; S.animate = true;
     thumbCache.clear(); thumbLast.clear(); thumbBytes = 0; S.cur = { dups: {}, reco: {} };
     if (S.query) { S.query = ''; $('searchInput').value = ''; $('searchBox').classList.remove('has-text'); }
     render();
@@ -265,7 +273,7 @@
   async function cancelScan() {
     await api.cancelScan();
     S.scanning = false; S.progress = null;
-    render();
+    if (S.had) await restoreScan(); else render();
   }
   api.onScanProgress((p) => { if (S.scanning) { S.progress = p; renderProgress(); } });
   api.onScanDone((r) => {
@@ -278,11 +286,43 @@
     S.result = r;
     SEC_CACHE.clear(); STEADY.clear(); KIDS.clear(); KID.clear(); OPEN.clear(); clearSeek();
     resetFilters();
-    T.exts.clear(); T.key = null; T.items = []; T.limit = 100;
+    // 펼쳐 둔 묶음과 고른 확장자는, 새 결과에도 있으면 그대로 둔다
+    for (const e of [...T.exts]) if (!(r.types || {})[e]) T.exts.delete(e);
+    T.key = null; T.items = []; T.limit = 100;
     window.FILTER.nameKinds(r.typeGroups || []);
-    S.openCats = new Set();
-    resetPhotos();
+    S.openCats = new Set([...S.openCats].filter((id) => r.categories.some((c) => c.id === id)));
+    resetPhotos(); lookAgain();
   }
+  /** 휴지통을 볼 권한이 없어 못 본 채로 끝난 검사인지 */
+  const blind = () => !!S.result && S.result.categories.some((c) => c.id === 'trash' && c.unknownSize);
+  /** 권한을 켜고 돌아왔는지 살핀다 */
+  async function lookAgain() {
+    if (!blind()) return;
+    const ok = await api.canSee().catch(() => false);
+    if (ok !== S.canSee) { S.canSee = ok; if (['home', 'reco'].includes(S.view) && !S.scanning) renderMain(); }
+  }
+  window.addEventListener('focus', lookAgain);
+  const unseen = () => (S.canSee ? '다시 검사 필요' : '권한 필요');
+  /** 목록 위에 한 번에 하나만: 검사 실패 → 권한 → 새로 찾을 수 있는 것 */
+  function topNote(kind) {
+    const again = (label = '다시 검사') => h('button', { class: 'btn small', onclick: rescan }, label);
+    const note = (ic, tone, bold, body, btn) => h('div', { class: 'banner' + tone, id: 'topNote' }, icon(ic), h('span', { class: 'grow' }, h('b', {}, bold), body), btn);
+    if (S.error) return note('alert', '', '검사 중 문제가 생겼어요. ', S.error, again('다시 시도'));
+    if (!S.result || (kind !== 'reco' && kind !== 'home')) return null;
+    if (blind()) {
+      return S.canSee ? note('check', ' note', '이제 권한이 켜졌어요. ', '다시 검사하면 휴지통과 그동안 못 본 폴더까지 찾아요.', again())
+        : note('lock', '', '휴지통을 볼 권한이 없어요. ', '전체 디스크 접근 권한에서 Malkkeum을 켜 주세요. 이미 켜져 있으면 껐다 켜면 돼요. 말끔을 새 버전으로 바꾸면 꺼질 수 있어요.', h('button', { class: 'btn small', onclick: () => api.openPrivacySettings() }, '권한 설정 열기'));
+    }
+    if (kind === 'reco' && S.result.rules !== RULES) return note('spark', ' note', '새로 찾을 수 있는 항목이 생겼어요. ', '지금 목록은 예전 버전으로 검사한 결과예요. 다시 검사하면 함께 찾아요.', again());
+    return null;
+  }
+  /** 검사하는 동안, 또는 지난 결과를 불러오는 동안 탭 안에 보여줄 것 */
+  function waiting(what = '끝나면 여기에 결과가 나타나요.') {
+    return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', what), S.scanning && h('div', { class: 'box' }, h('div', { class: 'progress solo', id: 'progress' }))];
+  }
+  /** 어느 탭에서나 같은 자리에 두는 검사 버튼 */
+  const scanBtn = () => (S.scanning ? h('button', { class: 'btn', id: 'stopBtn', onclick: cancelScan }, icon('stop'), '검사 중단')
+    : S.result ? h('button', { class: 'btn', id: 'scanBtn', title: S.scannedAt ? `${agoWord(S.scannedAt)}에 검사한 결과예요` : null, onclick: rescan }, icon('again'), '다시 검사') : null);
   /** 앱을 열 때: 지난 검사 결과가 있으면 다시 검사하지 않고 이어서 보여준다. */
   async function restoreScan() {
     S.restoring = true; render();
@@ -301,7 +341,7 @@
   }
   api.onScanError((msg) => {
     S.scanning = false; S.progress = null; S.error = msg;
-    render();
+    if (S.had) restoreScan(); else render();
   });
   async function refreshDisk() {
     try { S.disk = await api.diskInfo(); } catch { /* 그대로 둠 */ }
@@ -605,9 +645,7 @@
     const r = S.scanning ? null : S.result;
     const kids = [];
     if (S.view === 'home') {
-      kids.push(h('h1', {}, '저장공간'), h('span', { class: 'grow' }), stepper());
-      if (S.scanning) kids.push(h('button', { class: 'btn', onclick: cancelScan }, icon('stop'), '검사 중단'));
-      else if (r) kids.push(h('button', { class: 'btn', id: 'scanBtn', onclick: startScan }, icon('again'), '다시 검사'));
+      kids.push(h('h1', {}, '저장공간'), h('span', { class: 'grow' }), stepper(), scanBtn());
     } else if (S.view === 'map') {
       kids.push(...MAP.toolbar().filter(Boolean));
     } else if (S.view === 'types') {
@@ -616,11 +654,13 @@
         const n = Object.values(S.result.types).reduce((k, x) => k + x.count, 0);
         kids.push(h('span', { class: 'sub num' }, query() ? `검색 결과 ${nf.format(T.total)}개` : `${nf.format(n)}개 찾음`));
       }
+      kids.push(h('span', { class: 'grow' }), scanBtn());
     } else if (S.view === 'photos') {
       kids.push(h('h1', {}, '비슷한 사진'));
       if (P.state === 'done' && P.groups.length) kids.push(h('span', { class: 'sub num' }, narrowed('photos') ? `묶음 ${nf.format(P.groups.length)}개 가운데 ${nf.format(photoList().length)}개` : `묶음 ${nf.format(P.groups.length)}개 · 사진 ${nf.format(P.looked)}장 비교`));
       kids.push(h('span', { class: 'grow' }));
-      if (P.state === 'run') kids.push(h('button', { class: 'btn', onclick: cancelPhotos }, icon('stop'), '중단'));
+      if (S.scanning) kids.push(scanBtn());
+      else if (P.state === 'run') kids.push(h('button', { class: 'btn', onclick: cancelPhotos }, icon('stop'), '중단'));
       else if (P.state === 'done') kids.push(h('button', { class: 'btn', onclick: startPhotos }, icon('again'), '다시 비교'));
     } else if (S.view === 'apps') {
       kids.push(h('h1', {}, '앱'), h('span', { class: 'grow' }),
@@ -640,8 +680,9 @@
         kids.push(h('span', { class: 'sub num' }, dups ? `묶음 ${nf.format(r.groups.length)}개 가운데 ${nf.format(secs.length)}개` : `조건에 맞는 항목 ${nf.format(secs.reduce((k, x) => k + x.items.length, 0))}개`));
       } else if (r && dups && r.groups.length) kids.push(h('span', { class: 'sub num' }, `묶음 ${nf.format(r.groups.length)}개 · 최대 ${fmt(r.summary.dupWasted)}`));
       else if (r && !dups && r.categories.length) kids.push(h('span', { class: 'sub num' }, `${r.categories.length}가지 · 최대 ${fmt(r.summary.recoTotal)}`));
+      kids.push(h('span', { class: 'grow' }), scanBtn());
     }
-    $('toolbar').replaceChildren(...kids);
+    $('toolbar').replaceChildren(...kids.filter(Boolean));
     renderTools();
   }
 
@@ -763,7 +804,7 @@
     return h('button', { class: 'cell tiled', onclick: x.run },
       tile(x.id),
       h('div', { class: 'text' }, h('div', { class: 't' }, x.title), h('div', { class: 'd' }, x.desc)),
-      h('span', { class: 'v num' }, x.unknown ? '확인 불가' : fmt(x.total)),
+      h('span', { class: 'v num' }, x.unknown ? unseen() : fmt(x.total)),
       icon('chev', 'chev'));
   }
   function doneCard() {
@@ -814,7 +855,8 @@
 
     out.push(storageBox(S.scanning ? h('div', { class: 'progress', id: 'progress' }) : null));
 
-    if (S.error) out.push(h('div', { class: 'banner' }, icon('alert'), h('span', { class: 'grow' }, `검사 중 문제가 생겼어요: ${S.error}`), h('button', { class: 'btn small', onclick: startScan }, '다시 시도')));
+    const top = !S.scanning && !S.restoring && topNote('home');
+    if (top) out.push(top);
 
     if (S.scanning || S.restoring) {
       out.push(h('div', { class: 'caption' }, '정리할 수 있는 것', h('span', { class: 'side' }, S.restoring ? '지난 검사 결과를 불러오고 있어요' : '찾는 중이에요')),
@@ -849,7 +891,7 @@
         out.push(h('div', { class: 'box' }, h('div', { class: 'cell tiled' },
           tile('trash'),
           h('div', { class: 'text' }, h('div', { class: 't' }, '휴지통'), h('div', { class: 'd' }, '이미 버린 파일들이에요. 비워야 실제로 공간이 생겨요.')),
-          h('span', { class: 'v num' }, trash.unknownSize ? '' : fmt(trash.total)),
+          h('span', { class: 'v num' }, trash.unknownSize ? unseen() : fmt(trash.total)),
           h('button', { class: 'btn small', onclick: emptyTrash }, '비우기…'))));
       }
       if (p.gain > 0) {
@@ -858,7 +900,7 @@
           h('span', { class: 'tn' }, '서로 겹치는 항목이 있을 수 있어 최대치로 보여드려요'),
           h('span', { class: 'tv num' }, '최대 ', h('b', {}, fmt(p.gain)))));
       }
-      if (r.summary.denied.length) {
+      if (r.summary.denied.length && !blind()) {
         out.push(h('div', { class: 'banner' }, icon('lock'),
           h('span', { class: 'grow' }, `폴더 ${nf.format(r.summary.denied.length)}곳은 권한이 없어 건너뛰었어요. 더 꼼꼼히 찾으려면 '전체 디스크 접근 권한'에서 말끔을 켜 주세요.`),
           h('button', { class: 'btn small', onclick: () => api.openPrivacySettings() }, '설정 열기…')));
@@ -1715,7 +1757,8 @@
   function trashActions() {
     return h('div', { class: 'cat-actions' },
       h('button', { class: 'btn', onclick: emptyTrash }, icon('trash'), '휴지통 비우기…'),
-      h('button', { class: 'btn plain', onclick: () => api.openTrash() }, 'Finder에서 휴지통 열기'));
+      h('button', { class: 'btn plain', onclick: () => api.openTrash() }, 'Finder에서 휴지통 열기'),
+      blind() && !S.canSee && h('button', { class: 'btn plain', onclick: () => api.openPrivacySettings() }, '권한 설정 열기'));
   }
   // ---------- 조작 줄: 정렬 · 필터 + 고르기 · 휴지통 ----------
   // 규칙 (DESIGN.md 4-1): 어느 탭이든 같은 자리에 같은 순서로 둔다. 쓸 수 없는 버튼은 없애지 않고 흐리게 해서
@@ -1965,7 +2008,7 @@
           h('div', { class: 'text' },
             h('div', { class: 't' }, sec.title, h('span', { class: 'tag ' + sec.safety }, sec.safety === 'safe' ? '지워도 안전' : '확인 후 삭제')),
             h('div', { class: 'd' }, sec.desc)),
-          h('span', { class: 'v num' }, sec.unknown ? '확인 불가' : picked.length ? `${fmt(picked.reduce((n, i) => n + i.size, 0))} / ${fmt(sec.total)}` : fmt(sec.total)),
+          h('span', { class: 'v num' }, sec.unknown ? unseen() : picked.length ? `${fmt(picked.reduce((n, i) => n + i.size, 0))} / ${fmt(sec.total)}` : fmt(sec.total)),
           icon('chev', 'chev')));
       if (open) {
         const body = h('div', { class: 'cat-body' + (S.justOpened === sec.id ? ' opening' : '') }); // 펼칠 때만 움직인다. 줄을 고를 때마다 목록이 깜빡이면 안 된다
@@ -2057,7 +2100,7 @@
         const n = s.items.filter((i) => gone(i.path)).length;
         return h('button', { class: 'crow', role: 'option', 'aria-selected': String(s === sec), onclick: () => pick(kind, s.id) },
           s.group ? thumb(s.thumbPath, false) : tile(s.tileId),
-          h('div', { class: 'text' }, h('div', { class: 'name' }, s.title), h('div', { class: 'dir num' }, n ? `${nf.format(n)}개 선택됨` : s.unknown ? '확인 불가' : fmt(s.total))),
+          h('div', { class: 'text' }, h('div', { class: 'name' }, s.title), h('div', { class: 'dir num' }, n ? `${nf.format(n)}개 선택됨` : s.unknown ? unseen() : fmt(s.total))),
           icon('chev', 'chev'));
       }));
     const col2 = h('div', { class: 'col', 'data-scroll': 'c2', role: 'listbox', 'aria-label': '항목' });
@@ -2114,18 +2157,18 @@
 
   // ---------- 중복 파일 · 정리 추천 화면 ----------
   function viewBrowse(kind) {
-    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에 결과가 나타나요.')];
+    if (S.scanning || S.restoring) return waiting();
     if (!S.result) {
-      return [kind === 'dups'
+      return [topNote(kind), kind === 'dups'
         ? emptyState('copy', '아직 검사하지 않았어요', '검사를 하면 내용이 완전히 같은 파일을 찾아드려요.', true)
         : emptyState('spark', '아직 검사하지 않았어요', '검사를 하면 지워도 되는 파일을 추천해 드려요.', true)];
     }
     const total = kind === 'dups' ? S.result.groups.length : S.result.categories.length;
-    if (!total) return [emptyState('done', kind === 'dups' ? '중복된 파일이 없어요' : '추천할 항목이 없어요', kind === 'dups' ? '똑같은 파일을 찾지 못했어요.' : '정리할 만한 파일을 찾지 못했어요.')];
+    if (!total) return [topNote(kind), emptyState('done', kind === 'dups' ? '중복된 파일이 없어요' : '추천할 항목이 없어요', kind === 'dups' ? '똑같은 파일을 찾지 못했어요.' : '정리할 만한 파일을 찾지 못했어요.')];
     if (kind === 'reco') seekReco();
     const secs = sections(kind);
     if (!secs.length) return [kind === 'reco' && SEEK.reco.busy ? seekingState() : noMatch(kind)];
-    return S.mode === 'columns' ? viewColumns(secs, kind) : S.mode === 'gallery' ? viewGallery(secs, kind) : viewList(secs, kind);
+    return [topNote(kind), ...(S.mode === 'columns' ? viewColumns(secs, kind) : S.mode === 'gallery' ? viewGallery(secs, kind) : viewList(secs, kind))];
   }
   const browsing = () => (S.view === 'apps' && !!A.apps) || (S.view === 'map' && MAP.ready()) || ((S.view === 'dups' || S.view === 'reco' || S.view === 'types' || (S.view === 'photos' && P.state === 'done' && P.groups.length > 0)) && !!S.result && !S.scanning);
   const oneView = () => S.view === 'types' || S.view === 'photos' || S.view === 'apps' || S.view === 'map'; // 보기가 한 가지뿐인 탭 (검색은 쓸 수 있다)
@@ -2646,8 +2689,8 @@
   }
   function viewTypes() {
     T.panes = false;
-    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에 결과가 나타나요.')];
-    if (!S.result) return [emptyState('types', '아직 검사하지 않았어요', '검사를 하면 확장자별로 파일을 찾아 드려요. 예: ai, psd, mov, zip', true)];
+    if (S.scanning || S.restoring) return waiting();
+    if (!S.result) return [topNote('types'), emptyState('types', '아직 검사하지 않았어요', '검사를 하면 확장자별로 파일을 찾아 드려요. 예: ai, psd, mov, zip', true)];
     const sum = S.result.types || {};
     const groups = (S.result.typeGroups || []).map((g) => ({ ...g, found: g.exts.filter((e) => sum[e]).sort((x, y) => sum[y].size - sum[x].size) })).filter((g) => g.found.length);
     if (!groups.length) return [emptyState('done', '찾은 파일이 없어요', '검사한 곳에서 디자인·동영상·압축 파일 같은 종류를 찾지 못했어요.')];
@@ -2800,7 +2843,7 @@
         sub && h('div', { class: 'd', title: sub }, sub), badge));
   }
   function viewPhotos() {
-    if (S.scanning || S.restoring) return [emptyState('search', S.scanning ? '검사하는 중이에요' : '지난 검사 결과를 불러오고 있어요', '끝나면 여기에서 사진을 비교할 수 있어요.')];
+    if (S.scanning || S.restoring) return waiting('끝나면 여기에서 사진을 비교할 수 있어요.');
     if (!S.result) return [emptyState('image', '아직 검사하지 않았어요', '먼저 검사를 하면, 찾은 사진끼리 비교할 수 있어요.', true)];
     const limits = '사진 앱 보관함 안의 사진과 100KB보다 작은 그림은 비교하지 않아요. 사진 앱에는 같은 일을 하는 "중복된 항목" 앨범이 따로 있어요.';
     if (P.state === 'idle') {
@@ -2930,7 +2973,7 @@
   if (api.platform !== 'darwin') document.documentElement.classList.add('opaque');
   if (api.accent) api.accent().then(applyAccent).catch(() => {});
   if (api.onAccent) api.onAccent(applyAccent);
-  if (api.onMenuScan) api.onMenuScan(startScan);
+  if (api.onMenuScan) api.onMenuScan(rescan);
   if (api.onMenuTrash) api.onMenuTrash(() => (FO ? trashInFolder() : trashSelected()));
   if (api.onUpdateFound) api.onUpdateFound((r) => showUpdate(r, false));
   if (api.onMenuUpdate) api.onMenuUpdate(() => checkUpdate(true));
