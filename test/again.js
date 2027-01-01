@@ -4,7 +4,6 @@
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const store = require('../src/core/store');
 const { soundOn } = require('./tabs');
 
 async function checkAgain({ launch, first, home, settle, watch, shot }) {
@@ -27,7 +26,6 @@ async function checkAgain({ launch, first, home, settle, watch, shot }) {
 
   // 2. 고른 것이 있으면 먼저 묻고, 취소하면 그대로다
   await tab('정리 추천');
-  const cat = page.locator('.cat:has(.row)').first(); void cat;
   await page.locator('.cat-head:has-text("설치 파일")').click(); await page.locator('.cat.open label.row:not(.head) .size').first().click();
   assert.match(await page.locator('.info b').first().innerText(), /^1개/);
   await page.click('#scanBtn'); await page.waitForSelector('.modal'); assert.ok((await page.locator('.modal').innerText()).includes('고른 1개의 선택이 풀려요')); await settle(300); await shot('31-again-ask', page);
@@ -53,18 +51,27 @@ async function checkAgain({ launch, first, home, settle, watch, shot }) {
   assert.strictEqual(await here(), '파일 종류');
 
   // 5. 예전 버전으로 한 검사, 휴지통을 못 본 검사: 저장된 결과를 고쳐 다시 연다
-  const ud = path.join(home, '.appdata'); const bin = path.join(home, '.Trash');
-  const again = async (change) => {
-    await app.close(); const s = await store.readBlob(ud, store.FILES.scan); change(s.result); await store.writeBlob(ud, store.FILES.scan, s);
+  const bin = path.join(home, '.Trash');
+  const again = async (how) => {
+    // 저장된 형식은 앱 안의 것과 시험을 돌리는 Node의 것이 다를 수 있어 앱 안에서 고친다
+    await app.evaluate(async ({ app: a }, mode) => {
+      const store = process.mainModule.require(`${a.getAppPath()}/src/core/store`); const ud = a.getPath('userData'); const s = await store.readBlob(ud, store.FILES.scan); const r = s.result;
+      if (mode === 'old') r.rules = 1;
+      else {
+        r.categories = r.categories.filter((c) => c.id !== 'trash');
+        r.categories.unshift({ id: 'trash', title: '휴지통', desc: '이미 버린 파일들이에요. 휴지통을 비워야 실제로 공간이 생겨요.', safety: 'safe', items: [], action: 'emptyTrash', total: 0, unknownSize: true });
+      }
+      await store.writeBlob(ud, store.FILES.scan, s);
+    }, how);
+    await app.close();
     app = await launch(); page = await app.firstWindow(); watch(page); page.setDefaultTimeout(15000); sound = soundOn(page); await page.setViewportSize({ width: 1160, height: 800 }); await done(); await tab('정리 추천');
   };
-  await again((r) => { r.rules = 1; });
+  await again('old');
   assert.ok((await page.locator('#topNote').innerText()).includes('새로 찾을 수 있는 항목이 생겼어요')); await settle(500); await sound('예전 버전'); await shot('32-again-old', page);
   await page.click('#topNote .btn'); await page.waitForSelector('#topNote', { state: 'detached' }); await done(); assert.strictEqual(await here(), '정리 추천');
 
-  const blind = (r) => { r.categories = r.categories.filter((c) => c.id !== 'trash'); r.categories.unshift({ id: 'trash', title: '휴지통', desc: '이미 버린 파일들이에요. 휴지통을 비워야 실제로 공간이 생겨요.', safety: 'safe', items: [], action: 'emptyTrash', total: 0, unknownSize: true }); };
-  const kept = path.join(home, '.Trash-kept'); if (fs.existsSync(bin)) fs.renameSync(bin, kept); fs.writeFileSync(bin, ''); // 폴더가 아니면 읽을 수 없다. 권한이 막힌 것과 같다
-  await again(blind);
+  fs.chmodSync(bin, 0o000); // 맥이 막아 둔 것과 같은 상태
+  await again('blind');
   assert.ok((await page.locator('#topNote').innerText()).includes('휴지통을 볼 권한이 없어요')); assert.strictEqual(await page.locator('#topNote .btn').innerText(), '권한 설정 열기');
   assert.ok((await page.locator('.cat[data-sec="trash"] .cat-head').innerText()).includes('권한 필요')); assert.ok(!(await page.locator('#main').innerText()).includes('확인 불가'));
   await settle(500); await sound('권한 없음'); await shot('33-again-blind', page);
@@ -72,7 +79,7 @@ async function checkAgain({ launch, first, home, settle, watch, shot }) {
   await page.click('#viewSeg [data-mode="list"]');
   await tab('저장공간'); assert.ok(await page.locator('#topNote').isVisible()); await settle(400); await shot('35-again-home', page); await tab('정리 추천');
   // 권한을 켜고 돌아오면 말이 바뀌고, 다시 검사하면 사라진다
-  fs.rmSync(bin); if (fs.existsSync(kept)) fs.renameSync(kept, bin);
+  fs.chmodSync(bin, 0o700);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForSelector('#topNote:has-text("이제 권한이 켜졌어요")'); assert.ok((await page.locator('.cat[data-sec="trash"] .cat-head').innerText()).includes('다시 검사 필요')); await shot('36-again-open', page);
   await page.click('#topNote .btn'); await page.waitForSelector('#topNote', { state: 'detached' }); await done(); assert.strictEqual(await here(), '정리 추천');

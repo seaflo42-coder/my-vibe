@@ -23,7 +23,7 @@ jobs:
           });
           JS
           echo '{"main":"main.js"}' > /tmp/d/package.json
-          for s in normal large; do echo "== $s"; SIZE=$s npx electron /tmp/d; echo "끝난 값 $?"; done
+          for s in normal large; do echo "== $s"; SIZE=$s npx electron /tmp/d && echo "끝난 값 0" || echo "꺼짐 $?"; done
       - name: 고치기 전 코드로 지도 시험 (실패해야 정상)
         run: |
           cp src/main/main.js /tmp/d/fixed.js
@@ -33,7 +33,7 @@ jobs:
           assert s.count(a)==1 and s.count(b)==1
           open(p,'w').write(s.replace(a,'').replace(b,"size: px > 100 ? 'large' : 'normal'"))
           PY
-          UI_PART=map node test/ui-check.js; echo "끝난 값 $?"
+          UI_PART=map node test/ui-check.js && echo "끝난 값 0" || echo "꺼짐 $?"
           cp /tmp/d/fixed.js src/main/main.js
       - name: 고친 코드로 지도 시험
         run: UI_PART=map node test/ui-check.js

@@ -24,6 +24,13 @@ const { checkWatch, space } = require('./watch');
 const { checkWays, addApps } = require('./ways');
 const { checkAi, addAi } = require('./ai');
 
+/** 관리자로 시험을 돌리면 막힌 폴더도 읽혀 버린다. 그 특권만 내려놓고 앱을 띄운다 */
+function plain(home, bin) {
+  if (process.platform !== 'linux' || process.getuid() !== 0) return bin;
+  const sh = path.join(home, '.plain.sh');
+  fs.writeFileSync(sh, `#!/bin/sh\nexec setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-all '${bin}' "$@"\n`, { mode: 0o755 });
+  return sh;
+}
 async function run(part) {
   const shots = process.argv[2];
   // 움직임이 멎기를 기다리는 시간은 화면을 찍을 때만 필요하다
@@ -80,7 +87,7 @@ async function run(part) {
   await new Promise((ok) => feed.listen(0, '127.0.0.1', ok));
   const launch = () => electron.launch({
     // MALKKEUM_BIN을 주면 설치 파일과 같은 방식으로 포장된 앱을 띄워 확인한다
-    executablePath: process.env.MALKKEUM_BIN || require('electron'),
+    executablePath: part === 'again' ? plain(home, process.env.MALKKEUM_BIN || require('electron')) : process.env.MALKKEUM_BIN || require('electron'),
     args: [...(process.env.MALKKEUM_BIN ? [] : [path.join(__dirname, '..')]), '--no-sandbox', `--user-data-dir=${path.join(home, '.appdata')}`],
     env: { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, '.local/share'), MALKKEUM_UPDATE_FEED: `http://127.0.0.1:${feed.address().port}/`, ...(root ? { MALKKEUM_ROOT: root } : null), ...(vols ? { MALKKEUM_VOLUMES: vols } : null), ...(file ? { MALKKEUM_WATCH: file, MALKKEUM_UPDATE_EVERY: '400' } : null) },
   });
