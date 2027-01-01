@@ -418,6 +418,7 @@
     applyTrashed(res.trashed, res.freed);
     // 이미 사라진 파일은 목록에서 빼기만 한다 (휴지통 용량에는 더하지 않는다)
     if (gone.length) { applyTrashed(gone, 0); }
+    for (const f of res.failed) if (f.kept) S.selected.delete(f.path); // 다음에 다른 것을 지울 때 또 걸리지 않게 선택을 푼다
     if (S.result && (res.trashed.length || gone.length)) { try { S.result.types = await api.typesSummary(); } catch { /* 그대로 둠 */ } T.key = null; }
     if (res.trashed.length) {
       const prev = S.done && !S.done.emptied ? S.done : { count: 0, freed: 0, freeBefore };
@@ -513,6 +514,7 @@
     for (const p of [...KID.keys()]) if (inGone(p)) KID.delete(p);
     for (const s of Object.values(SEEK)) for (const d of s.by.values()) d.items = d.items.filter((k) => !inGone(k.path));
     const r = S.result;
+    for (const x of r.held || []) for (const c of r.categories) for (const i of c.items) if (i.path.startsWith(x.path + '/') && inGone(i.path)) x.size = Math.max(0, x.size - i.size); // 남겨 둔 복사본의 부품만 지운 경우
     r.groups = r.groups
       .map((g) => { const files = g.files.filter((f) => !inGone(f.path)); return { ...g, files, wasted: realWaste(g.size, files) }; })
       .filter((g) => g.files.length > 1);
@@ -644,11 +646,11 @@
   }
 
   // ---------- 그리기: 저장공간 ----------
-  const RULES = 2; // src/core/scan.js와 같은 숫자. 다르면 지난 결과에 새로 찾는 항목이 없다
+  const RULES = 3; // src/core/scan.js와 같은 숫자. 다르면 지난 결과에 새로 찾는 항목이 없다
   const CAT_LOOK = {
     dups: ['copy', 'var(--accent)'], trash: ['trash', 'var(--gray)'], installers: ['box', 'var(--teal)'],
     caches: ['bolt', 'var(--green)'], logs: ['doc', 'var(--gray)'], dev: ['wrench', 'var(--indigo)'],
-    adobe: ['play', 'var(--purple)'], parts: ['folder', 'var(--orange)'], oldDownloads: ['clock', 'var(--orange)'], browsers: ['globe', 'var(--accent)'], mailDownloads: ['mail', 'var(--teal)'], iosUpdates: ['phone', 'var(--indigo)'], iosBackups: ['phone', 'var(--purple)'], large: ['large', 'var(--orange)'],
+    ai: ['bot', 'var(--purple)'], chats: ['chat', 'var(--teal)'], adobe: ['play', 'var(--purple)'], parts: ['folder', 'var(--orange)'], oldDownloads: ['clock', 'var(--orange)'], browsers: ['globe', 'var(--accent)'], mailDownloads: ['mail', 'var(--teal)'], iosUpdates: ['phone', 'var(--indigo)'], iosBackups: ['phone', 'var(--purple)'], large: ['large', 'var(--orange)'],
   };
   function tile(id) {
     const [ic, color] = CAT_LOOK[id] || ['doc', 'var(--gray)'];
@@ -1555,7 +1557,7 @@
     if (!q) { seek('reco', '', []); return; }
     if (SEEK.reco.key === `${q}\0`) return;
     const order = (c) => (c.id === 'oldDownloads' ? 0 : c.safety === 'review' ? 1 : 2);
-    const cats = [...S.result.categories].filter((c) => !['iosBackups', 'trash', 'dev', 'adobe', 'parts'].includes(c.id)).sort((a, b) => order(a) - order(b)); // 기기 백업이나 개발 도구가 쌓은 자료 안의 이름은 뜻 없는 기호뿐이다
+    const cats = [...S.result.categories].filter((c) => !['iosBackups', 'trash', 'dev', 'adobe', 'parts', 'ai', 'chats'].includes(c.id)).sort((a, b) => order(a) - order(b)); // 기기 백업이나 개발 도구가 쌓은 자료 안의 이름은 뜻 없는 기호뿐이고, 프로젝트 복사본 안의 파일은 원본에도 있다
     seek('reco', q, cats.flatMap((c) => c.items).filter((i) => canUnfold(i) && !matches(i.path, i.name)).map((i) => i.path));
   }
   /** 이 폴더 안에서 찾은 것들 */
@@ -1920,7 +1922,10 @@
 
   const moreHits = (sec) => h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(sec.more)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`);
   /** 그림으로 볼 것이 있는 묶음인지. 앱이 쌓아 둔 임시 폴더뿐인 묶음은 크게 해도 볼 것이 없어 목록으로 둔다 */
-  const hasPics = (sec) => (sec.safety !== 'safe' && sec.id !== 'parts') || sec.items.some((i) => !canUnfold(i));
+  const hasPics = (sec) => (sec.safety !== 'safe' && !['parts', 'ai', 'chats'].includes(sec.id)) || sec.items.some((i) => !canUnfold(i));
+  /** 추천하지 않고 남겨 둔 복사본과 그 까닭 */
+  const whyHeld = (held) => modal({ glyph: 'shield', tone: 'ok', title: `복사본 ${nf.format(held.length)}개를 남겨 둔 까닭`, body: '클로드 코드나 코덱스에서 작업을 저장해 올리거나 합친 뒤 다시 검사하면, 지워도 되는 것은 추천에 나와요.', stack: true, cancel: null, confirm: '닫기',
+    list: held.map((x) => ({ title: x.name, sub: `${x.why} · ${fmt(x.size)}` })) });
   // ---------- 보기 1: 목록 ----------
   function viewList(secs, kind) {
     const gone = goneFn();
@@ -1980,6 +1985,8 @@
       }
       out.push(card);
     }
+    const held = S.result.held || [];
+    if (held.length && !words().length && !narrowed(kind)) out.push(h('div', { class: 'banner note', id: 'heldNote' }, icon('shield'), h('span', { class: 'grow num' }, `AI가 만든 프로젝트 복사본 가운데 ${nf.format(held.length)}개(${fmt(held.reduce((n, x) => n + x.size, 0))})는 잃을 수 있는 작업이 있거나 아직 쓰고 있어서 남겨 뒀어요.`), h('button', { class: 'btn small', onclick: () => whyHeld(held) }, '까닭 보기')));
     if (!words().length && !narrowed(kind)) out.push(h('div', { class: 'banner note', id: 'toWays' }, icon('map'), h('span', { class: 'grow' }, '카카오톡이나 Docker처럼 그 앱에서 직접 비워야 하는 것은 전체 지도에서 순서를 알려드려요.'), h('button', { class: 'btn small', onclick: () => go('map') }, '전체 지도 열기')));
     if (SEEK.reco.cut && words().length) out.push(h('p', { class: 'foot inpane' }, '파일이 아주 많은 폴더는 일부만 살펴봤어요. 그 폴더를 열어서 찾아 주세요.'));
     return out;

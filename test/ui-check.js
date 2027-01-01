@@ -21,6 +21,7 @@ const { checkMap, makeRoot } = require('./map');
 const { checkMove, makeDisks } = require('./moveout');
 const { checkWatch, space } = require('./watch');
 const { checkWays, addApps } = require('./ways');
+const { checkAi, addAi } = require('./ai');
 
 async function run(part) {
   const shots = process.argv[2];
@@ -69,7 +70,7 @@ async function run(part) {
     const t = new Date(Date.now() - 400 * 86400000);
     for (const p of ['제품/컵/white_mug_front.png', '제품/컵/plate.png', '제품/set-MUG-04.zip', '안내.txt', `제품/${'머그컵 시안.psd'.normalize('NFD')}`, '제품/컵', '제품', '']) fs.utimesSync(path.join(old, p), t, t);
   }
-  const root = part === 'map' || part === 'ways' ? makeRoot(home) : null; if (part === 'ways') addApps(home);
+  const root = part === 'map' || part === 'ways' ? makeRoot(home) : null; if (part === 'ways') addApps(home); const ai = part === 'ai' ? addAi(home) : null;
   const vols = part === 'move' ? makeDisks() : null;
   const file = part === 'watch' ? path.join(home, '.space.json') : null; if (file) space(file, 58);
   // 새 버전 알림 확인용: 내려받기 페이지 대신 답해 주는 가짜 서버
@@ -107,6 +108,7 @@ async function run(part) {
       await page.click('#scanBtn');
       await page.waitForSelector('.summary', { timeout: 60000 });
     }
+    if (part === 'ai') await checkAi({ page, home, ai, shot: snap, settle });
     if (part === 'ways') await checkWays({ app, page, home, shot: snap, settle });
     if (part === 'move') await checkMove({ app, home, vols, shot, settle });
     if (part === 'clean') {
@@ -478,7 +480,7 @@ async function run(part) {
   }
 }
 // 한 번에 네 개까지만 띄운다 (컴퓨터가 버거우면 기다리는 시간이 넘쳐 엉뚱하게 실패한다)
-const parts = (process.env.UI_PART || 'clean,more,map,ways,move,watch,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
+const parts = (process.env.UI_PART || 'clean,more,map,ways,ai,move,watch,tabs').split(',').flatMap((p) => (p === 'tabs' ? TAB_PARTS : [p]));
 // 한 묶음이 실패해도 나머지는 끝까지 돌려, 무엇이 되고 무엇이 안 되는지 한 번에 알 수 있게 한다
 const failed = [];
 const work = async () => { while (parts.length) { const part = parts.shift(); try { await run(part); } catch (e) { failed.push(part); console.error(`UI 확인 실패 (${part})`, e); } } };

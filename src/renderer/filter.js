@@ -93,7 +93,7 @@
     const name = path.slice(path.lastIndexOf('/') + 1);
     const dot = name.lastIndexOf('.');
     const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-    return KIND_BY_EXT.get(ext) || (ext && ext.length <= 6 ? `${ext.toUpperCase()} 파일` : '파일');
+    return KIND_BY_EXT.get(ext) || (ext && ext.length <= 6 && !/^\d+$/.test(ext) ? `${ext.toUpperCase()} 파일` : '파일');
   }
   const api = { norm, words, hay, has, finds, nameKinds, kindOf, SIZES, DATES, EMPTY, placeOf, placeLabel, passes, isOn, countPlaces };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FILTER = api;

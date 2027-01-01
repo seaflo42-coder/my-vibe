@@ -1,6 +1,7 @@
 'use strict';
 // 삭제 요청을 실행하기 전에 거치는 마지막 안전 검사.
 // 화면(렌더러)이 무엇을 보내든, 여기서 통과한 것만 휴지통으로 간다.
+const { recheck } = require('./agents');
 const fsp = require('fs/promises');
 const path = require('path');
 const { dirInfo } = require('./walk');
@@ -65,6 +66,7 @@ async function validateDeletion(paths, { home, roots = [], known, dupGroups = []
       const now = await dirInfo(p);
       if (now.newestMs > k.newestMs || (now.size !== k.size && now.size + now.ds !== k.size)) return '검사 이후 폴더 안의 내용이 바뀌었어요';
     }
+    if (k.ai) return recheck(p, k.ai, { home }); // AI 작업용 복사본은 그 사이 새 작업이 생겼는지까지 다시 본다
     return null;
   };
   const asked = [...new Set(paths)].map((raw) => [raw, path.resolve(String(raw))]);

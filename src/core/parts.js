@@ -44,6 +44,8 @@ function partsFinder() {
   const touched = new Map(); // 폴더 → 그 안의 파일 가운데 가장 최근에 고친 때
   const repos = new Set(); const projects = new Set(); const spots = [];
   return {
+    /** 훑는 동안 찾은 프로젝트 폴더들 */
+    repos: () => repos,
     onDir(dir, entries, newest) {
       if (newest) touched.set(dir, newest);
       let hits = null; let files = null;
@@ -97,4 +99,4 @@ function partsFinder() {
   };
 }
 
-module.exports = { partsFinder };
+module.exports = { partsFinder, KINDS };

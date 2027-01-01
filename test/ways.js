@@ -8,7 +8,7 @@ const { soundOn } = require('./tabs');
 const MB = 1e6;
 function addApps(home) {
   const put = (p, mb) => { const f = path.join(home, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(mb * MB, 1)); };
-  put('Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw', 34); put('.ollama/models/blobs/sha256-1', 26); put('Library/Messages/Attachments/a.mov', 9); put('Library/Developer/CoreSimulator/Devices/A/disk.bin', 15); put('.cache/huggingface/hub/m.bin', 7); put('.Trash/버린 것.bin', 12);
+  put('Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw', 34); put('.ollama/models/blobs/sha256-1', 26); put('Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img', 20); put('Library/Messages/Attachments/a.mov', 9); put('Library/Developer/CoreSimulator/Devices/A/disk.bin', 15); put('.cache/huggingface/hub/m.bin', 7); put('.Trash/버린 것.bin', 12);
 }
 
 async function checkWays({ app, page, home, shot, settle }) {
@@ -35,7 +35,7 @@ async function checkWays({ app, page, home, shot, settle }) {
   await page.click('.nav-item:has-text("전체 지도")'); await page.click('#mapStart'); await page.waitForSelector('#ways', { timeout: 30000 }); await settle(500);
   const ids = () => page.locator('.way').evaluateAll((els) => els.map((e) => e.dataset.way));
   assert.deepStrictEqual(await ids(), ['reco', 'trash', 'docker', 'ollama']); await sound('줄일 수 있는 곳'); await shot('42-ways');
-  await page.click('#waysMore'); const all = await ids(); assert.deepStrictEqual(all, ['reco', 'trash', 'docker', 'ollama', 'simulator', 'kakao', 'messages', 'huggingface']); await sound('모두 펼침');
+  await page.click('#waysMore'); const all = await ids(); assert.deepStrictEqual(all, ['reco', 'trash', 'docker', 'ollama', 'claude', 'simulator', 'kakao', 'messages', 'huggingface']); await sound('모두 펼침');
 
   // 4. 누르면 비우는 순서가 나온다. 닫으면 보던 자리에 그대로 있다
   await page.click('.way[data-way="docker"]'); await page.waitForSelector('.modal .steps'); await settle(300); await sound('도커 안내'); await shot('43-way-docker');

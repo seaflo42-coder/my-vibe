@@ -93,7 +93,7 @@ function rememberScan(result) {
   const known = new Map();
   for (const g of result.groups) for (const f of g.files) known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
   for (const c of result.categories) {
-    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null), ...(i.remake ? { remake: true } : null) });
+    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null), ...(i.remake ? { remake: true } : null), ...(i.ai ? { ai: i.ai } : null) });
     for (const i of c.items) if (i.isDir && isRealPackage(i.path)) i.pack = true; // 앱처럼 폴더지만 하나의 파일로 다루는 것은 펼치지 않는다
   }
   peekSeen = new Set(); faceSeen.clear();
@@ -249,7 +249,7 @@ async function trashChecked(paths, opts) {
   }
   // 고르기 전에 이미 사라진 파일(다른 곳에서 지웠거나 앱이 스스로 치운 임시 파일)은 실패가 아니다. 목록에서 조용히 뺀다
   const gone = rejected.filter((r) => r.reason === '이미 없어졌어요').map((r) => r.path);
-  const failed = [...rejected.filter((r) => r.reason !== '이미 없어졌어요'), ...stillFailed];
+  const failed = [...rejected.filter((r) => r.reason !== '이미 없어졌어요').map((r) => ({ ...r, kept: true })), ...stillFailed]; // kept: 막힌 것이 아니라 안전을 위해 남긴 것
   const needsPermission = moved.needsPermission && stillFailed.length > 0;
   let freed = 0;
   for (const p of trashed) {
@@ -317,6 +317,8 @@ ipcMain.handle('folder:list', async (_e, dir) => {
   return { ...out, run };
 });
 ipcMain.handle('folder:close', () => { folderRun++; finding.sheet.scope = ''; finding.sheet.run = 0; });
+/** AI 작업용 복사본이라는 표시. 다시 적을 때 잃으면 지우기 직전의 확인을 건너뛰게 된다 */
+const asAi = (known, p) => { const k = known.get(p); return k && k.ai ? { ai: k.ai } : null; };
 // 목록의 폴더 줄을 화살표로 펼칠 때: 안에 든 것을 돌려주고, 그 자리에서 바로 고를 수 있게 등록한다
 ipcMain.handle('folder:peek', async (_e, dir) => {
   if (typeof dir !== 'string') return { ok: false, why: '폴더를 열 수 없어요.' };
@@ -333,7 +335,7 @@ ipcMain.handle('folder:peek', async (_e, dir) => {
     const info = await dirInfo(i.path, () => known !== lastScan.known || !win);
     if (known !== lastScan.known) return;
     const why = i.reason || (info.library ? '안에 사진 · 음악 보관함이 들어 있어서 통째로는 지우지 않아요' : null);
-    if (!why) known.set(i.path, { size: info.size, mtimeMs: i.mtimeMs, isDir: true, newestMs: info.newestMs });
+    if (!why) known.set(i.path, { ...asAi(known, i.path), size: info.size, mtimeMs: i.mtimeMs, isDir: true, newestMs: info.newestMs });
     send('folder:kid', { dir: res.path, path: i.path, size: info.size, repo: info.repo, reason: why });
   }).then(() => send('folder:kid', { dir: res.path, done: true }));
   return out;
@@ -409,7 +411,7 @@ ipcMain.handle('folder:find', async (_e, o) => {
 ipcMain.handle('folder:examine', async (_e, paths) => {
   const res = await folder.examine(Array.isArray(paths) ? paths : [], folderCtx());
   folderAsked = new Set(res.ok.map((x) => x.path));
-  for (const x of res.ok) lastScan.known.set(x.path, { size: x.size, mtimeMs: x.mtimeMs, isDir: x.isDir, ...(x.isDir ? { newestMs: x.newestMs } : null) });
+  for (const x of res.ok) lastScan.known.set(x.path, { ...asAi(lastScan.known, x.path), size: x.size, mtimeMs: x.mtimeMs, isDir: x.isDir, ...(x.isDir ? { newestMs: x.newestMs } : null) });
   return res;
 });
 

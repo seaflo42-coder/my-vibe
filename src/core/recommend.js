@@ -242,4 +242,4 @@ async function buildRecommendations({ home, files, parts, now = Date.now(), useB
   return cats;
 }
 
-module.exports = { buildRecommendations, LARGE_FILE, OLD_DAYS };
+module.exports = { buildRecommendations, category, LARGE_FILE, OLD_DAYS };

@@ -91,6 +91,7 @@ async function loadScan(dir, home) {
     for (const i of c.items) if (i.isDir && gonePaths.some((p) => p.startsWith(i.path + '/'))) i.size = (await dirSize(i.path)).size;
     c.total = c.items.reduce((n, i) => n + i.size, 0);
   }
+  result.held = await keepIf(result.held || [], (f) => !removed(f.path) && fsp.lstat(f.path).then(() => true, () => false));
   const trash = await dirSize(path.join(home, '.Trash'));
   result.categories = result.categories.filter((c) => (c.id === 'trash' ? trash.size > 0 || trash.denied : c.items.length));
   for (const c of result.categories) if (c.id === 'trash') { c.total = trash.size; c.unknownSize = trash.denied && trash.size === 0; }
