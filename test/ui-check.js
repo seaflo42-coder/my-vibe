@@ -79,7 +79,7 @@ async function run(part) {
     // MALKKEUM_BIN을 주면 설치 파일과 같은 방식으로 포장된 앱을 띄워 확인한다
     executablePath: process.env.MALKKEUM_BIN || require('electron'),
     args: [...(process.env.MALKKEUM_BIN ? [] : [path.join(__dirname, '..')]), '--no-sandbox', `--user-data-dir=${path.join(home, '.appdata')}`],
-    env: { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, '.local/share'), MALKKEUM_UPDATE_FEED: `http://127.0.0.1:${feed.address().port}/`, ...(root ? { MALKKEUM_ROOT: root } : null), ...(vols ? { MALKKEUM_VOLUMES: vols } : null), ...(file ? { MALKKEUM_WATCH: file } : null) },
+    env: { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, '.local/share'), MALKKEUM_UPDATE_FEED: `http://127.0.0.1:${feed.address().port}/`, ...(root ? { MALKKEUM_ROOT: root } : null), ...(vols ? { MALKKEUM_VOLUMES: vols } : null), ...(file ? { MALKKEUM_WATCH: file, MALKKEUM_UPDATE_EVERY: '400' } : null) },
   });
   let app = await launch();
   const errors = [];
@@ -101,7 +101,7 @@ async function run(part) {
     const watch = (p) => { p.on('pageerror', (e) => errors.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); }); };
     const snap = async (name, p = page) => { if (shots) await p.screenshot({ path: path.join(shots, name + '.png') }); };
     if (part === 'map') app = await checkMap({ launch, first: app, home, settle, watch, shot: snap });
-    else if (part === 'watch') app = await checkWatch({ launch, first: app, home, file, settle, watch, shot: snap });
+    else if (part === 'watch') app = await checkWatch({ launch, first: app, home, file, feed, settle, watch, shot: snap });
     else {
       await page.click('#scanBtn');
       await page.waitForSelector('.summary', { timeout: 60000 });

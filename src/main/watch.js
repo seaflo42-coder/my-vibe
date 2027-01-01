@@ -1,9 +1,8 @@
 'use strict';
 // 메뉴 막대에서 지켜보기: 창을 닫아도 남은 공간을 보여주고, 모자라면 알린다. 파일은 지우지 않는다.
-const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
-const { STEPS, judge, title, menu, notice, clean, short } = require('../core/watch');
+const { STEPS, judge, title, menu, notice, updateNotice, clean, short } = require('../core/watch');
 
 const IS_MAC = process.platform === 'darwin';
 const FAKE = process.env.MALKKEUM_WATCH || null; // 시험용: 남은 공간을 적어 둔 파일 {free, total}
@@ -11,39 +10,36 @@ const EVERY = FAKE ? 250 : 5 * 60e3;
 const DAY = 20 * 3600e3; // 하루 한 번 조용히 다시 잰다 (켜는 시각이 조금씩 달라도 거르지 않게 20시간)
 
 /**
- * @param {{app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, DATA_DIR, diskMap, show: Function, hasWindow: Function, openSettings: Function}} o
+ * @param {{app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, settings, diskMap, show: Function, hasWindow: Function, openSettings: Function, openUpdate: Function}} o
  * show(view): 말끔 창을 열고 그 화면으로 간다
  */
 module.exports = function watchBridge(o) {
-  const { app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, DATA_DIR, diskMap, show, hasWindow, openSettings } = o;
-  const file = path.join(DATA_DIR, 'settings.json');
-  let set; try { set = clean(JSON.parse(fs.readFileSync(file, 'utf8')).watch); } catch { set = clean(null); }
+  const { app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, settings, diskMap, show, hasWindow, openSettings, openUpdate } = o;
+  const set = clean(settings.get('watch'));
+  let fresh = null; // 새로 나온 버전
   let tray = null; let timer = null; let now = { free: 0, total: 0, low: false, grew: null };
   let note = null; // 보내 둔 알림. 놓아 버리면 눌러도 반응이 없다
   let blocked = false; // 맥이 알림을 막았는지
   let loginStuck = false; // 자동 시작을 맥이 받아 주지 않았는지
   const seen = []; // 보낸 알림의 글 (시험에서 확인)
 
-  async function save() {
-    let all = {}; try { all = JSON.parse(await fsp.readFile(file, 'utf8')) || {}; } catch { /* 처음 저장 */ }
-    await fsp.mkdir(DATA_DIR, { recursive: true }).catch(() => {});
-    await fsp.writeFile(`${file}.new`, JSON.stringify({ ...all, watch: set })).then(() => fsp.rename(`${file}.new`, file)).catch(() => {});
-  }
+  const save = () => settings.set('watch', { ...set });
   async function space() { if (!FAKE) return diskMap.disk(); try { return JSON.parse(await fsp.readFile(FAKE, 'utf8')); } catch { return { free: 0, total: 0 }; } }
+  const items = () => menu({ ...now, at: set.at, update: fresh });
   const atLogin = () => (IS_MAC ? app.getLoginItemSettings().openAtLogin : false);
-  const view = () => ({ on: set.on, at: set.at, steps: STEPS, login: atLogin(), loginStuck, blocked, canLogin: IS_MAC, shown: !!tray && !tray.isDestroyed(), title: title(now), low: now.low, notes: FAKE ? seen : undefined });
+  const view = () => ({ on: set.on, at: set.at, steps: STEPS, login: atLogin(), loginStuck, blocked, canLogin: IS_MAC, shown: !!tray && !tray.isDestroyed(), title: title(now), low: now.low, ...(FAKE ? { notes: seen, menu: items().map((x) => x.label).filter(Boolean) } : null) });
 
-  function tell({ title: t, body }, view_) {
+  function tell({ title: t, body }, press) {
     seen.push(`${t} ${body}`); if (seen.length > 20) seen.shift();
     if (!Notification.isSupported()) { blocked = true; return; }
     note = new Notification({ title: t, body, silent: false });
-    note.on('click', () => show(view_));
+    note.on('click', press);
     note.on('show', () => { if (blocked) { blocked = false; send('watch:changed', view()); } });
     note.on('failed', () => { blocked = true; send('watch:changed', view()); });
     note.show();
   }
   const act = (id) => {
-    if (id === 'open') show(null); else if (id === 'map' || id === 'reco') show(id);
+    if (id === 'open') show(null); else if (id === 'update') openUpdate(); else if (id === 'map' || id === 'reco') show(id);
     else if (id === 'off') turn(false); else if (id === 'quit') app.quit();
     else if (id.startsWith('at:')) change({ at: Number(id.slice(3)) });
   };
@@ -51,7 +47,7 @@ module.exports = function watchBridge(o) {
   let painted = '';
   function paint() {
     if (!tray) return;
-    const list = menu({ ...now, at: set.at }); const mark = JSON.stringify([title(now), list]);
+    const list = items(); const mark = JSON.stringify([title(now), list]);
     if (mark === painted) return; // 달라진 것이 없으면 열려 있는 메뉴를 건드리지 않는다
     painted = mark;
     if (IS_MAC) tray.setTitle(title(now), { fontType: 'monospacedDigit' });
@@ -65,7 +61,7 @@ module.exports = function watchBridge(o) {
     if (!set.on) return;
     const was = now.low; now = { ...d, low: j.low, grew };
     if (j.told !== set.told) { set.told = j.told; save(); }
-    if (j.tell) tell(notice(now), grew ? 'map' : 'reco');
+    if (j.tell) tell(notice(now), () => show(grew ? 'map' : 'reco'));
     paint(); if (was !== now.low) send('watch:changed', view());
     quiet();
   }
@@ -89,7 +85,7 @@ module.exports = function watchBridge(o) {
     if (on) {
       run(); const d = await space();
       // 처음 켤 때 한 번 보낸다. 맥이 알림을 허용할지 이때 묻고, 막혀 있으면 화면에 알려 준다
-      if (d.total && d.free >= set.at * 1e9) tell({ title: '지켜보기를 켰어요', body: `남은 공간은 ${short(d.free)}예요. ${set.at}GB보다 적어지면 알려드릴게요.` }, null);
+      if (d.total && d.free >= set.at * 1e9) tell({ title: '지켜보기를 켰어요', body: `남은 공간은 ${short(d.free)}예요. ${set.at}GB보다 적어지면 알려드릴게요.` }, () => show(null));
     } else { halt(); if (atLogin()) login(false); if (!hasWindow()) app.quit(); }
     await save(); send('watch:changed', view()); return view();
   }
@@ -103,9 +99,11 @@ module.exports = function watchBridge(o) {
     if (v && typeof v.login === 'boolean') login(v.login);
     await save(); painted = ''; paint(); send('watch:changed', view()); look(); return view();
   }
+  /** 새 버전이 나왔을 때. 창이 열려 있으면 화면에 나오므로, 창이 없을 때만 알림을 보낸다 */
+  function found(version, first) { fresh = version; paint(); if (version && first && set.on && !hasWindow()) tell(updateNotice(version), openUpdate); }
   ipcMain.handle('watch:state', () => view());
   ipcMain.handle('watch:turn', (_e, on) => turn(on === true));
   ipcMain.handle('watch:change', (_e, v) => change(v));
   ipcMain.handle('watch:settings', (_e, which) => openSettings(which === 'login' ? 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension' : 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'));
-  return { begin: () => { if (set.on) run(); }, halt, get on() { return set.on; } };
+  return { begin: () => { if (set.on) run(); }, halt, found, get on() { return set.on; } };
 };

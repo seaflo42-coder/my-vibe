@@ -6,7 +6,7 @@ const path = require('path');
 const { soundOn } = require('./tabs');
 
 const space = (file, gb) => fs.writeFileSync(file, JSON.stringify({ free: gb * 1e9, total: 926e9 }));
-async function checkWatch({ launch, first, home, file, shot, settle, watch }) {
+async function checkWatch({ launch, first, home, file, feed, shot, settle, watch }) {
   let app = first; let page = await app.firstWindow(); let sound = soundOn(page); page.setDefaultTimeout(15000);
   const state = () => page.evaluate(() => window.api.watchState());
   const until = async (f, what) => { for (let i = 0; i < 60; i++) { const s = await state(); if (f(s)) return s; await new Promise((ok) => setTimeout(ok, 100)); } throw new Error(`${what}: ${JSON.stringify(await state())}`); };
@@ -28,11 +28,17 @@ async function checkWatch({ launch, first, home, file, shot, settle, watch }) {
   assert.deepStrictEqual(s.notes.slice(1).map((x) => x.split('예요')[0]), ['남은 공간이 18GB'], '한 번만 알림');
   await press('watchAt', '10GB'); s = await until((x) => !x.low, '기준을 낮추면 부족이 아니다'); assert.strictEqual(s.title, '18GB');
 
+  // 2-1. 켜 둔 동안 새 버전이 나오면 다시 켜지 않아도 화면과 메뉴에 나온다. 그만 알리기를 누른 버전은 나오지 않는다
+  assert.ok(!s.menu.some((x) => x.includes('새 버전')), `그만 알린 버전: ${s.menu}`); feed.version = 'v99.2.0';
+  await page.waitForSelector('#updateBanner:has-text("99.2.0")'); s = await until((x) => x.menu.includes('새 버전 99.2.0 내려받기'), '메뉴의 새 버전'); assert.ok(!s.notes.some((x) => x.includes('새 버전')), '창이 열려 있으면 화면으로만 알린다');
+  await sound('새 버전 알림'); await page.click('#updateBanner .ibtn'); await until((x) => !x.menu.some((y) => y.includes('새 버전')), '그만 알리면 메뉴에서도 사라진다');
+
   // 3. 창을 닫아도 앱은 남아 있고, 다시 열면 지난 검사 결과까지 그대로다
   await page.click('#scanBtn'); await page.waitForSelector('.summary', { timeout: 60000 }); await new Promise((ok) => setTimeout(ok, 1200));
-  await page.close(); await new Promise((ok) => setTimeout(ok, 500)); assert.strictEqual(await windows(), 0); assert.strictEqual(await app.evaluate(({ app: a }) => a.isReady()), true, '창을 닫아도 꺼지지 않음');
+  await page.close(); await new Promise((ok) => setTimeout(ok, 500)); assert.strictEqual(await windows(), 0); feed.version = 'v99.3.0'; await new Promise((ok) => setTimeout(ok, 1300)); assert.strictEqual(await app.evaluate(({ app: a }) => a.isReady()), true, '창을 닫아도 꺼지지 않음');
   const next = app.waitForEvent('window'); await app.evaluate(({ app: a }) => { a.emit('activate'); }); page = await next; watch(page); page.setDefaultTimeout(15000); sound = soundOn(page);
   await page.waitForSelector('.summary', { timeout: 30000 }); s = await state(); assert.deepStrictEqual([s.on, s.at, s.shown], [true, 10, true]);
+  assert.strictEqual(s.notes.filter((x) => x.includes('말끔 새 버전 99.3.0')).length, 1, `창이 없을 때는 알림으로 한 번: ${s.notes}`); assert.ok(s.menu.includes('새 버전 99.3.0 내려받기')); await page.waitForSelector('#updateBanner:has-text("99.3.0")');
   await page.click('.nav-item:has-text("정리 추천")'); await page.waitForSelector('#trashBtn'); await page.click('.nav-item:has-text("저장공간")');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:go', 'reco')); await page.waitForFunction(() => document.querySelector('.nav-item[aria-current="page"]').textContent.includes('정리 추천'));
 

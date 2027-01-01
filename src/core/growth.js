@@ -33,6 +33,16 @@ function thin(list, now = Date.now()) {
   });
 }
 
+/** 견준 날을 오늘 기준으로 부르는 말. "어제"는 달력의 어제일 때만 쓴다 */
+function dayName(at, now = Date.now()) {
+  const d = new Date(at); const start = (ms) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((start(now) - start(at)) / DAY);
+  if (days <= 0) return `오늘 ${d.getHours()}시`;
+  return days === 1 ? '어제' : days === 7 ? '지난주' : `${d.getMonth() + 1}월 ${d.getDate()}일`;
+}
+/** 잰 지 오래된 지도로는 "지금 늘었다"고 말하지 않는다 */
+const stale = (at, now = Date.now()) => now - at > 2 * DAY;
+
 /** 처음에 견줄 기록: 일주일 전에 가장 가까운 것. 없으면 가장 오래된 것 */
 function pick(list, now) {
   const past = list.filter((s) => s.at < now - 60e3).sort((a, b) => b.at - a.at);
@@ -72,4 +82,4 @@ function compare(map, old) {
   return { at: old.at, used: old.used, marks, spots: spots.slice(0, 8), partial: !!map.full !== !!old.full };
 }
 
-module.exports = { snapshot, thin, pick, compare, NOTE, TELL };
+module.exports = { snapshot, thin, pick, compare, dayName, stale, NOTE, TELL };

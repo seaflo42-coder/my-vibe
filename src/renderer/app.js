@@ -790,7 +790,7 @@
       out.push(h('div', { class: 'banner note', id: 'updateBanner' }, icon('download'),
         h('span', { class: 'grow' }, h('b', {}, `새 버전 ${S.update.version}이 나왔어요. `), '내려받기 페이지에서 새 설치 파일을 받아 덮어쓰면 돼요.'),
         h('button', { class: 'btn small', onclick: () => api.openUpdate() }, '내려받기 페이지 열기'),
-        iconBtn('x', '이 버전은 그만 알리기', () => { try { localStorage.setItem('skipVersion', S.update.version); } catch { /* 다음에 또 알림 */ } S.update = null; renderMain(); })));
+        iconBtn('x', '이 버전은 그만 알리기', () => { api.skipUpdate(); S.update = null; renderMain(); })));
     }
     if (S.done && !S.scanning) out.push(doneCard());
     if (r && S.scannedAt) {
@@ -2827,15 +2827,15 @@
   }
 
   // ---------- 새 버전 확인 ----------
+  /** 저장공간 화면 맨 위에 알린다. 켜 둔 동안 새로 나온 것도 앱 본체가 알려 준다 */
+  function showUpdate(r, manual) {
+    if (r.state !== 'new' || (r.skip && !manual) || (S.update && S.update.version === r.version)) return;
+    S.update = r;
+    if (S.view === 'home' && !S.scanning) renderMain();
+  }
   async function checkUpdate(manual) {
-    const r = await api.checkUpdate().catch(() => ({ state: 'unknown' }));
-    if (r.state === 'new') {
-      let skip = null;
-      try { skip = localStorage.getItem('skipVersion'); } catch { /* 없음 */ }
-      if (!manual && skip === r.version) return;
-      S.update = r;
-      if (S.view === 'home') renderMain();
-    }
+    const r = await api.checkUpdate(manual).catch(() => ({ state: 'unknown' }));
+    showUpdate(r, manual);
     if (!manual) return; // 자동 확인은 새 버전이 있을 때만 조용히 알린다
     const open = r.state === 'latest'
       ? await modal({ glyph: 'check', tone: 'ok', title: '가장 최신 버전이에요', body: `지금 쓰고 있는 버전은 ${r.current}이에요.`, confirm: '확인', cancel: null }) && false
@@ -2912,6 +2912,7 @@
   if (api.onAccent) api.onAccent(applyAccent);
   if (api.onMenuScan) api.onMenuScan(startScan);
   if (api.onMenuTrash) api.onMenuTrash(() => (FO ? trashInFolder() : trashSelected()));
+  if (api.onUpdateFound) api.onUpdateFound((r) => showUpdate(r, false));
   if (api.onMenuUpdate) api.onMenuUpdate(() => checkUpdate(true));
   if (api.onMenuFind) api.onMenuFind(() => { if (FO) { if ($('modalRoot').lastElementChild === FO.root) FO.input.select(); } else if (browsing()) openSearch(true); });
   try { const v = JSON.parse(localStorage.getItem('sort')); if (v && DUP_SORTS.some(([k]) => k === v.key)) S.sort = { key: v.key, dir: v.dir > 0 ? 1 : -1 }; } catch { /* 기본값 사용 */ }

@@ -1,10 +1,10 @@
 'use strict';
 // 지우지 않고 비우기: 고른 것을 다른 디스크로 옮기는 창과 이어지는 부분.
-// 순서: 삭제 규칙으로 거르기 → 복사 → 똑같은지 확인 → 원본을 휴지통으로(삭제 규칙을 처음부터 다시 거친다)
+// 순서: 삭제 규칙으로 거르기 → 복사 → 똑같은지 확인 → 그 뒤로 바뀐 것은 빼기 → 원본을 휴지통으로(삭제 규칙을 처음부터 다시 거친다)
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
-const { moveOut, weighAll, FOLDER, FAT_MAX, SPARE } = require('../core/moveout');
+const { moveOut, markOf, weighAll, FOLDER, FAT_MAX, SPARE } = require('../core/moveout');
 const { readPlist, judgeDisk } = require('../core/volumes');
 
 const IS_MAC = process.platform === 'darwin';
@@ -61,8 +61,11 @@ module.exports = function moveOutBridge({ ipcMain, send, HOME, run, shell, awake
       const res = await moveOut(ok, { home: HOME, vol, signal: ctl.signal, onProgress: (p) => send('move:progress', p) });
       // 복사하고 확인까지 마친 것만 원본을 휴지통으로 보낸다
       if (res.done.length) send('move:progress', { step: 'trash', part: 1 });
-      const gone = res.done.length ? await trash(res.done.map((d) => d.from), opts) : { trashed: [], failed: [], freed: 0 };
-      const left = new Map(gone.failed.map((f) => [f.path, f.reason]));
+      // 여러 개를 옮기는 동안 앞에서 확인한 폴더에 새 파일이 생겼을 수 있다. 그런 것은 원본을 그대로 둔다
+      const still = []; const left = new Map();
+      for (const d of res.done) { if ((await markOf(d.from)) === d.mark) still.push(d.from); else left.set(d.from, '그 뒤에 내용이 바뀌었어요'); }
+      const gone = still.length ? await trash(still, opts) : { trashed: [], failed: [], freed: 0 };
+      for (const f of gone.failed) left.set(f.path, f.reason);
       const done = res.done.filter((d) => !left.has(d.from));
       return {
         trash: gone, stopped: res.stopped, disk: vol.name, done, size: done.reduce((n, d) => n + d.size, 0),

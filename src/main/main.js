@@ -21,7 +21,7 @@ const store = require('../core/store');
 const similar = require('../core/similar');
 const { embeddedImage } = require('../core/embedded');
 const video = require('./video');
-const update = require('../core/update');
+const settings = require('./settings')(app.getPath('userData'));
 
 let win = null;
 let worker = null;
@@ -702,20 +702,6 @@ ipcMain.handle('photos:scan', async (_e, level) => {
 ipcMain.handle('photos:group', (_e, level) => (photos.items ? photoResult(level, photos.run) : null));
 ipcMain.handle('photos:cancel', () => { photos.run++; return true; });
 
-// ---------- 새 버전 확인 ----------
-// 내려받기 페이지에 적힌 최신 버전 번호만 읽는다. 사용자나 파일에 관한 것은 아무것도 보내지 않는다.
-let newVersion = null;
-ipcMain.handle('update:check', async () => {
-  try {
-    const res = await net.fetch(process.env.MALKKEUM_UPDATE_FEED || update.FEED, { headers: { accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return { state: 'unknown' }; // 인터넷이 없거나, 내려받기 페이지가 비공개인 경우
-    const r = update.readRelease(await res.json(), app.getVersion());
-    newVersion = r.state === 'new' ? r : null;
-    return { ...r, current: app.getVersion() };
-  } catch { return { state: 'unknown' }; }
-});
-ipcMain.handle('update:open', async () => { await shell.openExternal(newVersion ? newVersion.url : update.PAGE); return true; });
-
 // ---------- 최적화 ----------
 // 명령을 실행해 결과 글자를 돌려준다. 실패하면 빈 글자 (없는 명령이거나 권한이 없는 경우).
 function run(cmd, args, timeout = 15000) {
@@ -1017,7 +1003,8 @@ function showWindow(view) {
   if (IS_MAC) { app.dock.show(); app.focus({ steal: true }); }
   if (view) win.webContents.once('did-finish-load', () => send('app:go', view));
 }
-const watch = require('./watch')({ app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, DATA_DIR, diskMap, show: showWindow, hasWindow: () => !!win, openSettings: (u) => { if (IS_MAC) shell.openExternal(u); } });
+const watch = require('./watch')({ app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, settings, diskMap, show: showWindow, hasWindow: () => !!win, openSettings: (u) => { if (IS_MAC) shell.openExternal(u); }, openUpdate: () => updates.open() });
+const updates = require('./update')({ ipcMain, net, shell, version: app.getVersion(), send, settings, onFound: watch.found });
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
 
@@ -1081,6 +1068,7 @@ app.whenReady().then(() => {
   buildMenu();
   video.start();
   watch.begin();
+  updates.begin();
   // 맥을 켤 때 함께 시작했으면 창을 띄우지 않고 메뉴 막대에서만 지켜본다
   if (IS_MAC && watch.on && app.getLoginItemSettings().wasOpenedAtLogin) app.dock.hide(); else createWindow();
   if (IS_MAC) systemPreferences.on('accent-color-changed', () => send('app:accent-changed', accentHex()));

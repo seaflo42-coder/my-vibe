@@ -896,6 +896,10 @@ test('늘어난 곳: 폴더 크기를 적어 두었다가, 늘어난 까닭이 �
   const many = Array.from({ length: 60 }, (_, i) => ({ at: now - i * dayMs * 2, used: i, sizes: {} })); const left = g.thin(many, now);
   assert.ok(left.length < 22 && left.length > 12, `남은 기록 ${left.length}개`); assert.strictEqual(left[0].at, now);
   assert.strictEqual(g.pick(many, now).at, now - 6 * dayMs); assert.strictEqual(g.pick([{ at: now - 3600e3 }, { at: now - 7200e3 }], now).at, now - 7200e3); assert.strictEqual(g.pick([], now), null);
+  // 견준 날은 잰 날이 아니라 오늘을 기준으로 부른다. 잰 지 오래됐으면 "늘었다"고 말하지 않는다
+  const noon = new Date('2026-05-20T12:00:00').getTime(); const ago = (d, h = 0) => noon - d * dayMs - h * 3600e3;
+  assert.deepStrictEqual([ago(0, 3), ago(0, 13), ago(1), ago(2), ago(7), ago(30)].map((t) => g.dayName(t, noon)), ['오늘 9시', '어제', '어제', '5월 18일', '지난주', '4월 20일']);
+  assert.deepStrictEqual([ago(0, 5), ago(1, 20), ago(3), ago(30)].map((t) => g.stale(t, noon)), [false, false, true, true]);
   // 지운 것을 지도에서 빼면 어버이 폴더들도 함께 준다
   const cut = tree.drop(map.kinds, [{ path: '/h/Downloads/새 영상.mov', size: 1 }, { path: '/h/Downloads/자료/작은 것.txt', size: 1e6 }, { path: '/other/x', size: 5 }]);
   assert.strictEqual(cut.s, 2 * G + 1e6); const files = map.kinds[1];
@@ -905,7 +909,7 @@ test('늘어난 곳: 폴더 크기를 적어 두었다가, 늘어난 까닭이 �
 });
 
 test('외장 디스크로 옮기기: 똑같이 복사된 것만 돌려주고, 원본과 이미 있는 파일은 건드리지 않는다', async () => {
-  const { moveOut, FOLDER, TEMP } = require('../src/core/moveout'); const { judgeDisk } = require('../src/core/volumes');
+  const { moveOut, markOf, FOLDER, TEMP } = require('../src/core/moveout'); const { judgeDisk } = require('../src/core/volumes');
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mv-'))); const home = path.join(top, 'home'); const vol = { path: path.join(top, 'T7') }; fs.mkdirSync(vol.path, { recursive: true });
   const put = (p, data) => { const f = path.join(home, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); return f; };
   const big = require('crypto').randomBytes(9 * MB); const mov = put('Downloads/촬영/a.mov', big); put('Downloads/촬영/안/b.txt', '메모'); put('Downloads/촬영/.숨김', 'x'); put('Downloads/촬영/빈 파일', ''); fs.mkdirSync(path.join(home, 'Downloads/촬영/빈 폴더')); fs.symlinkSync('a.mov', path.join(home, 'Downloads/촬영/바로가기'));
@@ -926,6 +930,15 @@ test('외장 디스크로 옮기기: 똑같이 복사된 것만 돌려주고, �
   const lost = await moveOut([dir], { home, vol, copy: async (from, to) => { fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true }); fs.rmSync(path.join(to, '안/b.txt')); } }); assert.strictEqual(lost.done.length, 0);
   const moved = await moveOut([zip], { home, vol, copy: async (from, to) => { fs.copyFileSync(from, to); fs.appendFileSync(from, '바뀜'); } }); assert.strictEqual(moved.done.length, 0, '복사하는 사이 바뀐 파일');
   assert.ok(!fs.existsSync(path.join(vol.path, FOLDER, TEMP)));
+  // 복사하는 사이 폴더에 새로 생긴 파일은 복사본에 없다. 원본을 그대로 둔다
+  const copyAll = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+  const late = await moveOut([dir], { home, vol, copy: async (from, to) => { copyAll(from, to); fs.writeFileSync(path.join(from, '안/방금 생김.txt'), 'new'); } });
+  assert.deepStrictEqual([late.done.length, late.failed[0].reason], [0, '옮기는 사이에 내용이 바뀌어서 원본을 그대로 뒀어요']); assert.ok(fs.existsSync(path.join(dir, '안/방금 생김.txt')));
+  // 앞의 것을 옮기는 동안 생긴 파일은 복사에 넣는다. 확인이 끝난 뒤에 생긴 것은 지문이 달라져 알 수 있다
+  const both = await moveOut([zip, dir], { home, vol, copy: async (from, to) => { if (from === zip) fs.writeFileSync(path.join(dir, '기다리는 동안.txt'), '기다림'); copyAll(from, to); } });
+  assert.deepStrictEqual(both.failed, []); assert.ok(fs.existsSync(path.join(both.done[1].to, '기다리는 동안.txt'))); assert.strictEqual(await markOf(dir), both.done[1].mark);
+  fs.writeFileSync(path.join(dir, '.DS_Store'), 'finder'); assert.strictEqual(await markOf(dir), both.done[1].mark, 'Finder가 폴더를 연 것은 바뀐 것이 아니다');
+  fs.writeFileSync(path.join(dir, '안/더.txt'), '더'); assert.notStrictEqual(await markOf(dir), both.done[1].mark); assert.strictEqual(await markOf(path.join(home, '없음')), null);
   // 중단하면 끝낸 것만 돌려준다
   const ctl = new AbortController(); const cut = await moveOut([zip, dir], { home, vol, signal: ctl.signal, copy: async (from, to) => { if (from === dir) { ctl.abort(); } fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true }); } });
   assert.deepStrictEqual([cut.stopped, cut.done.map((d) => d.from)], [true, [zip]]); assert.ok(!fs.existsSync(path.join(vol.path, FOLDER, TEMP)));
@@ -950,7 +963,38 @@ test('메뉴 막대에서 지켜보기: 모자라지면 한 번, 절반으로 �
   assert.deepStrictEqual(words.slice(0, 3), ['남은 공간 8.0GB · 전체 926GB', '공간이 부족해요 · 정리하러 가기', '지난주보다 12GB 늘었어요 · 대부분 카카오톡']);
   assert.ok(!words.some((x) => /휴지통|지우|삭제|비우/.test(x)), '메뉴에서는 지울 수 없다'); assert.deepStrictEqual(list.find((x) => x.id === 'line').submenu.filter((x) => x.checked).map((x) => x.id), ['at:20']);
   assert.ok(!w.menu({ free: 58e9, total: 926e9, at: 20, grew: { day: '어제', diff: 2e8 } }).some((x) => /어제/.test(x.label || '')), '조금 늘어난 것은 적지 않는다');
+  const news = w.menu({ free: 58e9, total: 926e9, at: 20, update: '1.2.0' }); assert.deepStrictEqual(news.find((x) => x.id === 'update').label, '새 버전 1.2.0 내려받기'); assert.ok(!list.some((x) => x.id === 'update'));
   assert.deepStrictEqual(w.clean({ on: 'yes', at: 7, told: 'x' }), { on: false, at: 20, told: null }); assert.deepStrictEqual(w.clean({ on: true, at: 50, told: 5 }), { on: true, at: 50, told: 5 });
+});
+
+test('설정 파일: 여러 기능이 동시에 적어도 서로 지우지 않는다', async () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'set-')), '새 폴더'); const open = () => require('../src/main/settings')(dir); const a = open();
+  assert.strictEqual(a.get('watch'), undefined); await Promise.all([a.set('watch', { on: true }), a.set('update', { told: '1.2.0' }), a.set('watch', { on: false })]);
+  assert.deepStrictEqual([open().get('watch'), open().get('update')], [{ on: false }, { told: '1.2.0' }]);
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{깨진'); assert.strictEqual(open().get('watch'), undefined);
+});
+
+test('진짜 맥에서 복사본을 메모리가 아니라 디스크에서 다시 읽는다', { skip: process.platform !== 'darwin' }, async () => {
+  const { execFileSync } = require('child_process'); const { copyTool } = require('../src/core/moveout'); const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nc-')));
+  // 파일의 내용이 맥의 메모리에 얼마나 남아 있는지 세는 작은 도구
+  fs.writeFileSync(path.join(dir, 'in.c'), `#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int c, char **v) { int f = open(v[1], O_RDONLY); struct stat s; fstat(f, &s); long pg = getpagesize(); size_t n = (s.st_size + pg - 1) / pg; char *m = malloc(n), *p = mmap(0, s.st_size, PROT_READ, MAP_SHARED, f, 0); mincore(p, s.st_size, m); size_t k = 0; for (size_t i = 0; i < n; i++) k += m[i] & 1; printf("%zu %zu", k, n); return 0; }`);
+  execFileSync('/usr/bin/cc', ['-o', path.join(dir, 'in'), path.join(dir, 'in.c')]); const inMemory = (p) => { const [k, n] = execFileSync(path.join(dir, 'in'), [p], { encoding: 'utf8' }).split(' ').map(Number); return k / n; };
+  const img = path.join(dir, 'x.dmg'); const at = path.join(dir, 'vol'); fs.mkdirSync(at); const src = path.join(dir, '원본.bin'); fs.writeFileSync(src, require('crypto').randomBytes(40 * MB));
+  execFileSync('/usr/bin/hdiutil', ['create', '-size', '200m', '-fs', 'ExFAT', '-volname', 'TESTNC', img]); execFileSync('/usr/bin/hdiutil', ['attach', img, '-mountpoint', at, '-nobrowse']);
+  try {
+    for (const [name, to] of [['같은 디스크', dir], ['ExFAT', at]]) {
+      const plain = path.join(to, 'plain.bin'); const ours = path.join(to, 'ours.bin'); execFileSync('/usr/bin/ditto', [src, plain]); assert.strictEqual(await copyTool(src, ours), '');
+      const got = [inMemory(plain), inMemory(ours)]; console.log(`복사 뒤 메모리에 남은 비율 (${name}): 보통 ${(got[0] * 100).toFixed(0)}%, 말끔 ${(got[1] * 100).toFixed(0)}%`);
+      assert.ok(got[1] < 0.05, `${name}: ${got}`); assert.ok(fs.readFileSync(ours).equals(fs.readFileSync(src)));
+    }
+  } finally { execFileSync('/usr/bin/hdiutil', ['detach', at, '-force']); }
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('진짜 맥의 디스크 정보를 읽는다', { skip: process.platform !== 'darwin' }, () => {

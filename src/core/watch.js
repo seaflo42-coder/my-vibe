@@ -31,6 +31,7 @@ function menu(s) {
     { id: 'free', label: s.total ? `남은 공간 ${short(s.free)} · 전체 ${short(s.total)}` : '남은 공간을 읽지 못했어요', enabled: false },
     s.low && { id: 'reco', label: '공간이 부족해요 · 정리하러 가기' },
     grew && { id: 'map', label: grew },
+    s.update && { id: 'update', label: `새 버전 ${s.update} 내려받기` },
     { type: 'separator' },
     { id: 'open', label: '말끔 열기' },
     !grew && { id: 'map', label: '전체 지도 보기' },
@@ -44,7 +45,10 @@ function menu(s) {
 /** 알림에 적을 글 */
 function notice(s) { const g = grewLine(s.grew); return { title: `남은 공간이 ${short(s.free)}예요`, body: g ? `${g}. 누르면 무엇이 차지하는지 보여드려요.` : '누르면 무엇을 정리할 수 있는지 보여드려요.' }; }
 
+/** 새 버전이 나왔을 때의 알림 */
+const updateNotice = (v) => ({ title: `말끔 새 버전 ${v}`, body: '누르면 내려받기 페이지를 열어요. 새 설치 파일을 받아 덮어쓰면 돼요.' });
+
 /** 저장해 둔 설정. 이상한 값은 기본값으로 */
 function clean(v) { const o = v && typeof v === 'object' ? v : {}; return { on: o.on === true, at: STEPS.includes(o.at) ? o.at : 20, told: Number.isFinite(o.told) ? o.told : null }; }
 
-module.exports = { STEPS, short, judge, title, menu, notice, grewLine, clean };
+module.exports = { STEPS, short, judge, title, menu, notice, updateNotice, grewLine, clean };

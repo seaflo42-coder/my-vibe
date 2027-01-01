@@ -86,11 +86,11 @@ module.exports = function setup({ ipcMain, send, HOME, DATA_DIR, run, listApps }
   ipcMain.handle('map:load', async () => { await latest(); return view(); });
   /** 지난번에 잰 것보다 얼마나 늘었는지 한 줄로 (메뉴 막대용). 견줄 것이 없으면 null */
   async function grew() {
-    if (!(await latest())) return null;
+    if (!(await latest()) || growth.stale(last.at)) return null;
     const { cmp } = view(); if (!cmp) return null;
-    const days = Math.round((last.at - cmp.at) / 864e5); const d = new Date(cmp.at); const top = cmp.spots[0];
+    const top = cmp.spots[0];
     const way = top ? tree.follow(last.kinds, top.trail) : []; const node = way.length > 1 ? way[way.length - 1].node : null;
-    return { at: cmp.at, day: days === 7 ? '지난주' : days <= 1 ? '어제' : `${d.getMonth() + 1}월 ${d.getDate()}일`, diff: last.used - cmp.used, name: node && top.g >= (last.used - cmp.used) / 2 ? node.t || node.n : null };
+    return { at: cmp.at, day: growth.dayName(cmp.at), diff: last.used - cmp.used, name: node && top.g >= (last.used - cmp.used) / 2 ? node.t || node.n : null };
   }
   ipcMain.handle('map:compare', async (_e, at) => { const s = last && (await history()).find((x) => x.at === at && x.at < last.at); return s ? growth.compare(last, s) : null; });
 

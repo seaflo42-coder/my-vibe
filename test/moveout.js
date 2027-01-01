@@ -53,6 +53,15 @@ async function checkMove({ app, home, vols, shot, settle }) {
   const left = REPORTS.filter((p) => fs.existsSync(path.join(home, p))); assert.strictEqual(left.length, 1, `사본 하나는 남는다: ${left} / ${both}`);
   assert.strictEqual(REPORTS.filter((p) => fs.existsSync(on('사진 백업', FOLDER, p))).length, 2, '나머지 둘은 옮겨졌다');
 
+  // 3-1. 옮기는 동안에도 앱이 계속 쓰는 폴더: 새로 생긴 파일이 복사되지 않은 채 사라지지 않게, 원본을 그대로 둔다
+  const busy = path.join(home, 'Library/Caches/com.example.app'); await goTab('정리 추천');
+  if (!(await page.locator('.cat[data-sec="caches"].open').count())) await page.click('.cat[data-sec="caches"] .cat-head');
+  await page.locator(`.row input[data-key$="${busy}"]`).click(); await page.click('#moveBtn'); await page.click('.mvdisk:has-text("T7")');
+  let n = 0; const writer = setInterval(() => fs.writeFileSync(path.join(busy, `새 자료 ${n++}`), 'x'), 3);
+  await page.click('#move-go'); await page.waitForSelector('.modal:has-text("내용이 바뀌")', { timeout: 30000 }); clearInterval(writer); await settle(300); await shot('32-move-busy');
+  assert.ok(fs.readdirSync(busy).length > n, '원본은 하나도 사라지지 않았다'); await page.keyboard.press('Escape'); await page.waitForSelector(dialog, { state: 'detached' });
+  await page.locator(`.row input[data-key$="${busy}"]`).setChecked(false);
+
   // 4. 폴더 화면: 폴더를 통째로 옮기면 모양 그대로 옮겨지고, 창은 닫혀 보던 탭으로 돌아온다
   await goTab('파일 종류'); await page.click('.tchip[data-ext="mp4"]').catch(() => {});
   if (!(await page.locator('.typelist label.row:has-text("logo.ai")').count())) await page.click('.tchip[data-ext="ai"]');

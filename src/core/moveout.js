@@ -4,6 +4,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const FOLDER = '말끔에서 옮긴 파일';
@@ -27,6 +28,16 @@ async function listAll(top, signal) {
   }
   return out;
 }
+
+// Finder가 폴더를 열기만 해도 바뀌는 파일. 내용이 바뀐 것으로 치지 않는다
+const viewOnly = (f) => f.rel.endsWith('.DS_Store') && (f.rel === '.DS_Store' || f.rel.endsWith('/.DS_Store'));
+/** 안에 든 것의 지문: 파일이 하나라도 생기거나 없어지거나 고쳐지면 달라진다 */
+function mark(list) {
+  const lines = list.filter((f) => !viewOnly(f)).map((f) => (f.kind === 'dir' ? `${f.rel}\0d` : `${f.rel}\0${f.kind}\0${f.size}\0${f.mtimeMs}`)).sort();
+  return crypto.createHash('sha1').update(lines.join('\n')).digest('hex');
+}
+/** 지금의 지문. 훑는 사이에도 바뀌고 있으면 null */
+async function markOf(p, signal) { try { return mark(await listAll(p, signal)); } catch (e) { if (e instanceof Stop) throw e; return null; } }
 
 /** 옮길 수 없는 까닭. 옮겨도 되면 null */
 function whyNot(list, vol) {
@@ -58,6 +69,7 @@ async function sameBytes(a, b, tick, signal) {
 async function check(list, from, to, tick, signal) {
   for (const f of list) {
     if (signal && signal.aborted) throw new Stop();
+    if (viewOnly(f)) continue;
     const a = f.rel ? path.join(from, f.rel) : from; const b = f.rel ? path.join(to, f.rel) : to;
     const st = await fsp.lstat(b).catch(() => null); if (!st) return false;
     if (f.kind === 'dir') { if (!st.isDirectory()) return false; continue; }
@@ -70,10 +82,13 @@ async function check(list, from, to, tick, signal) {
   return true;
 }
 
-/** 맥의 도구로 복사한다. 꼬리표 · 아이콘 · 만든 날짜까지 그대로 따라간다 */
+/**
+ * 맥의 도구로 복사한다. 꼬리표 · 아이콘 · 만든 날짜까지 그대로 따라간다.
+ * nocache: 적은 내용을 맥의 메모리에 남기지 않는다. 그래야 확인할 때 메모리가 아니라 디스크에서 다시 읽는다
+ */
 function copyTool(from, to, signal) {
   return new Promise((resolve, reject) => {
-    const [cmd, args] = process.platform === 'darwin' ? ['/usr/bin/ditto', [from, to]] : ['cp', ['-a', '--', from, to]];
+    const [cmd, args] = process.platform === 'darwin' ? ['/usr/bin/ditto', ['--nocache', from, to]] : ['cp', ['-a', '--', from, to]];
     const job = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = ''; job.stderr.on('data', (d) => { if (err.length < 2000) err += d; });
     const stop = () => job.kill('SIGKILL');
@@ -102,7 +117,7 @@ function targetDir(p, { home, vol }) {
 /**
  * @param {string[]} paths 옮겨도 된다고 확인된 항목들
  * @param {{home: string, vol: {path: string, fat?: boolean}, signal?: AbortSignal, onProgress?: Function, copy?: Function}} o
- * @returns {Promise<{done: Array<{from,to,size,files}>, failed: Array<{path,reason}>, stopped: boolean}>}
+ * @returns {Promise<{done: Array<{from,to,size,files,mark}>, (mark: 복사한 순간의 지문. 원본을 치우기 직전에 markOf로 다시 견준다) failed: Array<{path,reason}>, stopped: boolean}>}
  */
 async function moveOut(paths, { home, vol, signal, onProgress = () => {}, copy = copyTool }) {
   const done = []; const failed = []; const jobs = []; let stopped = false;
@@ -115,13 +130,16 @@ async function moveOut(paths, { home, vol, signal, onProgress = () => {}, copy =
       const why = whyNot(list, vol);
       if (why) failed.push({ path: p, reason: why }); else jobs.push({ p, list, size: list.reduce((n, f) => n + f.size, 0) });
     }
-    const total = jobs.reduce((n, j) => n + j.size, 0); let past = 0; // 복사와 확인을 각각 한 번씩으로 센다
+    let total = jobs.reduce((n, j) => n + j.size, 0); let past = 0; let far = 0; // 복사와 확인을 각각 한 번씩으로 센다
     await clean(); // 지난번에 중단돼 남은 임시 폴더
     for (let i = 0; i < jobs.length; i++) {
-      const { p, list, size } = jobs[i]; const name = path.basename(p);
-      const say = (step, n) => onProgress({ step, name, i: i + 1, n: jobs.length, bytes: Math.min(size, n), size, moved: done.reduce((k, d) => k + d.size, 0), total, part: total ? Math.min(1, (past + (step === 'check' ? size : 0) + Math.min(size, n)) / (total * 2)) : 1 });
+      const { p } = jobs[i]; let { list, size } = jobs[i]; const name = path.basename(p);
+      const say = (step, n) => onProgress({ step, name, i: i + 1, n: jobs.length, bytes: Math.min(size, n), size, moved: done.reduce((k, d) => k + d.size, 0), total, part: far = Math.max(far, total ? Math.min(1, (past + (step === 'check' ? size : 0) + Math.min(size, n)) / (total * 2)) : 1) });
       let reason = null; let to = null;
       try {
+        // 앞의 것을 옮기는 사이에 달라졌을 수 있으니, 복사하기 직전에 무엇이 들었는지 다시 적는다
+        list = await listAll(p, signal); const now = list.reduce((n, f) => n + f.size, 0); total += now - size; size = now;
+        const why = whyNot(list, vol); if (why) throw Object.assign(new Error(), { why });
         const free = await freeOf(vol.path);
         if (free < size + SPARE) throw Object.assign(new Error(), { why: '디스크에 남은 공간이 모자라요' });
         await fsp.mkdir(temp, { recursive: true });
@@ -132,7 +150,9 @@ async function moveOut(paths, { home, vol, signal, onProgress = () => {}, copy =
         await flush(list, mid);
         let seen = 0; let last = 0; say('check', 0);
         const same = await check(list, p, mid, (n) => { seen += n; const now = Date.now(); if (now - last > 150) { last = now; say('check', seen); } }, signal);
-        if (!same) throw Object.assign(new Error(), { why: (await fsp.lstat(vol.path).catch(() => null)) ? '복사한 것이 원본과 달라서 원본을 그대로 뒀어요' : '디스크 연결이 끊겼어요' });
+        // 복사하는 사이 폴더에 새로 생긴 파일은 복사본에 없다. 하나라도 달라졌으면 원본을 그대로 둔다
+        const print = mark(list); const moved = (await markOf(p, signal)) !== print;
+        if (!same || moved) throw Object.assign(new Error(), { why: !(await fsp.lstat(vol.path).catch(() => null)) ? '디스크 연결이 끊겼어요' : moved ? '옮기는 사이에 내용이 바뀌어서 원본을 그대로 뒀어요' : '복사한 것이 원본과 달라서 원본을 그대로 뒀어요' });
         const dir = targetDir(p, { home, vol }); await fsp.mkdir(dir, { recursive: true });
         to = await freeName(dir, name); await fsp.rename(mid, to);
       } catch (e) {
@@ -140,7 +160,7 @@ async function moveOut(paths, { home, vol, signal, onProgress = () => {}, copy =
         reason = e.why || (e.code === 'ENOSPC' ? '디스크에 남은 공간이 모자라요' : e.code === 'EROFS' || e.code === 'EACCES' || e.code === 'EPERM' ? '이 디스크에 쓸 권한이 없어요' : (await fsp.lstat(vol.path).catch(() => null)) ? '복사하지 못했어요' : '디스크 연결이 끊겼어요');
       }
       await clean();
-      if (reason) failed.push({ path: p, reason }); else done.push({ from: p, to, size, files: list.filter((f) => f.kind === 'file').length });
+      if (reason) failed.push({ path: p, reason }); else done.push({ from: p, to, size, files: list.filter((f) => f.kind === 'file').length, mark: mark(list) });
       past += size * 2;
     }
   } catch (e) { if (!(e instanceof Stop)) throw e; stopped = true; }
@@ -155,4 +175,4 @@ async function weighAll(paths) {
   return { size, files, biggest };
 }
 
-module.exports = { moveOut, weighAll, targetDir, freeName, FOLDER, TEMP, FAT_MAX, SPARE };
+module.exports = { moveOut, markOf, copyTool, weighAll, targetDir, freeName, FOLDER, TEMP, FAT_MAX, SPARE };
