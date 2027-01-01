@@ -77,7 +77,7 @@ async function checkAgain({ launch, first, home, settle, watch, shot }) {
   await settle(500); await sound('권한 없음'); await shot('33-again-blind', page);
   for (const m of ['columns', 'gallery']) { await page.click(`#viewSeg [data-mode="${m}"]`); await settle(300); assert.ok(await page.locator('#topNote').isVisible(), m); await sound(`권한 없음 ${m}`); await shot(`34-again-${m}`, page); }
   await page.click('#viewSeg [data-mode="list"]');
-  await tab('저장공간'); assert.ok(await page.locator('#topNote').isVisible()); await settle(400); await shot('35-again-home', page); await tab('정리 추천');
+  await tab('저장공간'); assert.ok(await page.locator('#topNote').isVisible()); await settle(400); await sound('권한 없음 저장공간'); await shot('35-again-home', page); await tab('정리 추천');
   // 권한을 켜고 돌아오면 말이 바뀌고, 다시 검사하면 사라진다
   fs.chmodSync(bin, 0o700);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
