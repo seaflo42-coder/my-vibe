@@ -2,9 +2,9 @@
 /* 전체 지도: 이 맥의 디스크를 무엇이 차지하는지 끝까지 보여준다. 눌러서 안으로 들어간다.
    크기만 보여주는 화면이다. 지우기는 폴더 화면 · 앱 탭 · 정리 추천에서 하고, 무엇을 지울 수 있는지도 그쪽 규칙이 정한다. */
 window.MAPVIEW = (X) => {
-  const { h, icon, fmt, nf, api, S, toast, thumb, iconBtn, sortMenu, menuBtn, pickBtn, squarify, ko } = X;
-  const TREE = window.MAPTREE;
-  const M = { data: null, loaded: false, run: false, prog: null, trail: [], sort: 'size', shown: 60, cmp: null, error: null, spotsAll: false };
+  const { h, icon, fmt, nf, api, S, toast, thumb, iconBtn, sortMenu, menuBtn, pickBtn, squarify, ko, modal } = X;
+  const TREE = window.MAPTREE; const WAYS = window.WAYS;
+  const M = { data: null, loaded: false, run: false, prog: null, trail: [], sort: 'size', shown: 60, cmp: null, error: null, spotsAll: false, waysAll: false };
   try { const v = localStorage.getItem('mapSort'); if (v) M.sort = v; } catch { /* 기본값 사용 */ }
 
   // 종류: [이름, 아이콘, 색, 무엇인지, 어떻게 줄이는지, 바로 가기]
@@ -165,6 +165,31 @@ window.MAPVIEW = (X) => {
     c.partial && h('p', { class: 'foot' }, '그때와 지금의 권한 설정이 달라서, 늘어난 것처럼 보이는 곳이 있을 수 있어요.')];
   }
 
+  // ---------- 줄일 수 있는 곳 ----------
+  /** 그 앱에서 비우는 순서를 보여준다. 말끔은 앱을 열어 주기만 하고 지우지 않는다 */
+  async function howTo(way, size) {
+    const ok = await modal({
+      glyph: way.icon, title: `${way.name} 비우는 방법`, body: [size ? h('span', {}, '지금 ', h('b', { class: 'num' }, fmt(size)), '를 쓰고 있어요. ') : null, '말끔은 여기를 직접 지우지 않아요.'],
+      steps: way.steps, after: h('p', { class: way.warn ? 'warnline' : 'noteline' }, icon(way.warn ? 'alert' : 'check'), h('span', {}, way.warn || way.note)), confirm: way.go, cancel: '닫기',
+    });
+    if (ok && !(await api.wayOpen(way.id).catch(() => false))) toast('열지 못했어요. 직접 열어서 위 순서대로 해 주세요.');
+  }
+  function waysEl() {
+    const r = S.scanning ? null : S.result; const out = [];
+    const safe = r ? r.categories.filter((c) => c.safety === 'safe' && c.id !== 'trash').reduce((n, c) => n + c.total, 0) : 0;
+    const row = (ic, color, name, what, size, act, run, id) => h('button', { class: 'cell tiled spot way', 'data-way': id, onclick: run },
+      h('span', { class: 'tile', style: `background:${color}` }, icon(ic)), h('div', { class: 'text' }, h('div', { class: 't' }, name), h('div', { class: 'd' }, what)),
+      h('span', { class: 'v num two' }, h('b', {}, fmt(size)), h('span', {}, act)), icon('chev', 'chev'));
+    if (safe >= WAYS.LEAST) out.push(row('spark', 'var(--green)', '말끔에서 바로 지울 수 있는 것', '임시 파일, 설치 파일처럼 지워도 안전한 것', safe, '정리 추천', () => X.go('reco'), 'reco'));
+    const bin = M.data.kinds.find((x) => x.n === 'trash');
+    if (bin && bin.s >= WAYS.LEAST) out.push(row('trash', 'var(--gray)', '휴지통', KIND.trash[3], bin.s, '비우기', () => X.emptyTrash(), 'trash'));
+    for (const { way, size } of WAYS.list(M.data.kinds, S.disk.home, TREE)) out.push(row(way.icon, way.color, way.name, way.what, size, '비우는 방법', () => howTo(way, size), way.id));
+    if (!out.length) return null;
+    const few = 4; const more = out.length - few;
+    return [h('div', { class: 'caption', id: 'ways' }, '줄일 수 있는 곳', h('span', { class: 'side num' }, '누르면 비우는 곳이나 순서를 보여드려요')),
+      h('div', { class: 'box spots' }, M.waysAll ? out : out.slice(0, few), more > 0 && h('div', { class: 'more in' }, h('button', { class: 'btn small', id: 'waysMore', onclick: () => { M.waysAll = !M.waysAll; X.renderMain(); } }, M.waysAll ? '접기' : `${nf.format(more)}곳 더 보기`)))];
+  }
+
   const progEl = () => h('div', { class: 'progress', id: 'mapProg' });
   function paintProgress() {
     const el = document.getElementById('mapProg'); if (!el) return;
@@ -194,11 +219,13 @@ window.MAPVIEW = (X) => {
     const out = [];
     if (!at && !searching && !d.full) out.push(h('div', { class: 'banner', id: 'mapLock' }, icon('lock'), h('span', { class: 'grow' }, h('b', {}, '일부를 볼 권한이 없어요. '), `앱 자료 폴더 ${nf.format(d.locked)}곳은 "시스템" 안의 볼 수 없는 공간으로 셌어요. 전체 디스크 접근 권한에서 Malkkeum을 켠 뒤 다시 재면 나눠서 보여드려요.`), h('button', { class: 'btn small', onclick: () => api.openPrivacySettings() }, '설정 열기…')));
     if (!searching && way.length === 1 && KIND[at.n]) { const k = KIND[at.n]; out.push(h('div', { class: 'banner note', id: 'mapHint' }, icon(k[1]), h('span', { class: 'grow' }, k[4]), k[5] && h('button', { class: 'btn small', onclick: k[5][1] }, k[5][0]))); }
+    const how = !searching && way.length > 1 && last.path ? WAYS.of(last.path, S.disk.home) : null;
+    if (how) out.push(h('div', { class: 'banner note', id: 'mapHint' }, icon('alert'), h('span', { class: 'grow' }, h('b', {}, `${how.name}에서 직접 비워야 해요. `), '말끔이 여기를 지우면 앱이 고장 나거나 자료를 잃을 수 있어요.'), h('button', { class: 'btn small', onclick: () => howTo(how, at.s) }, '비우는 방법')));
     if (!searching) {
       const m = mapEl(list, Math.max(1, at ? at.s : d.kinds.reduce((n, x) => n + x.s, 0)), small ? small[0] : 0);
       if (m) out.push(m);
     }
-    if (!at && !searching) out.push(spotsEl());
+    if (!at && !searching) out.push(spotsEl(), waysEl());
     if (searching) out.push(h('div', { class: 'caption' }, '검색 결과', h('span', { class: 'side num' }, `맥 전체에서 ${nf.format(list.length)}개 · 4MB가 넘는 것만 찾아요`)));
     else if (!at) out.push(h('div', { class: 'caption' }, '종류별', h('span', { class: 'side num' }, `사용 중인 ${fmt(d.used)} 가운데 차지하는 비율`)));
     else if (list.length) out.push(h('div', { class: 'caption' }, '안에 든 것', h('span', { class: 'side num' }, `이 안에서 차지하는 비율`)));

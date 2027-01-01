@@ -79,6 +79,22 @@ test('정리 추천이 올바른 묶음으로 나온다', () => {
   assert.strictEqual(by.large.safety, 'review');
 });
 
+test('개발 도구 · 어도비 · 오래된 프로젝트: 다시 받을 수 있는 것만, 정말 쉬고 있는 프로젝트만', async () => {
+  const at = makeHome({ dev: true }); const now = (p) => path.relative(at, p);
+  // 시험용 파일은 방금 만들어졌으므로 만든 날짜는 보지 않는다
+  const r = await runScan({ home: at, useBirthtime: false, readClones: async (p) => p.map(() => null) }); const by = Object.fromEntries(r.categories.map((c) => [c.id, c]));
+  assert.deepStrictEqual(by.dev.items.map((i) => now(i.path)), ['Library/Developer/Xcode/DerivedData', '.npm/_cacache', '.cache/uv', '.gradle/caches']); assert.strictEqual(by.dev.safety, 'safe');
+  assert.deepStrictEqual(by.adobe.items.map((i) => [path.basename(i.path), i.remake]), [['Media Cache Files', true], ['Media Cache', true]]); assert.strictEqual(by.adobe.safety, 'safe');
+  assert.deepStrictEqual(by.parts.items.map((i) => now(i.path).replace('Projects/옛날/', '')).sort(), ['러스트/target', '모노/node_modules', '모노/packages/web/node_modules', '블로그/.next', '블로그/node_modules', '쇼핑몰/node_modules'].sort());
+  assert.strictEqual(by.parts.safety, 'review'); const web = by.parts.items.find((i) => i.path.includes('packages/web')); assert.strictEqual(web.name, '모노 › web · 내려받은 부품 (node_modules)'); assert.ok(Date.now() - web.mtimeMs > 390 * 864e5);
+  // 만든 날짜까지 보면(맥에서는 늘 그렇다) 방금 옮겨 온 프로젝트는 쉬고 있는 것이 아니다
+  if (process.platform !== 'darwin') { const fresh = await runScan({ home: at, useBirthtime: true, readClones: async (p) => p.map(() => null) }); assert.ok(!fresh.categories.some((c) => c.id === 'parts')); } // 맥은 고친 날짜를 옛날로 돌리면 만든 날짜도 함께 돌아가 흉내 낼 수 없다
+  // 검사한 뒤에 그 안이 바뀌었으면 지우지 않는다
+  const known = new Map(by.parts.items.map((i) => [i.path, i])); const shop = by.parts.items.find((i) => i.path.includes('쇼핑몰')).path; const go = () => validateDeletion([shop], { home: at, roots: r.roots, known, dupGroups: [] });
+  assert.deepStrictEqual((await go()).ok, [shop]); fs.writeFileSync(path.join(shop, '새로 받음.js'), 'x'); assert.match((await go()).rejected[0].reason, /바뀌었어요/);
+  fs.rmSync(at, { recursive: true, force: true });
+});
+
 function ctx() {
   const known = new Map();
   for (const g of result.groups) for (const f of g.files) known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
@@ -876,6 +892,23 @@ test('맥 전체 지도: 맥이 따로 쓰는 공간을 읽고, 폴더에 쉬운
   assert.strictEqual(appName('com.unknown.App', names), null);
   const kinds = describe([{ n: 'appdata', k: [{ n: 'Containers', at: '/Users/me/Library/Containers', k: [{ n: 'com.kakao.KakaoTalkMac', at: '/Users/me/Library/Containers/com.kakao.KakaoTalkMac', d: 1 }] }] }, { n: 'dev', k: [{ n: 'Xcode', at: '/Users/me/Library/Developer/Xcode', k: [{ n: 'DerivedData', d: 1 }] }] }], { home: '/Users/me', names });
   assert.strictEqual(kinds[0].k[0].t, '앱마다 따로 두는 자료'); assert.strictEqual(kinds[0].k[0].k[0].t, '카카오톡'); assert.strictEqual(kinds[1].k[0].k[0].t, 'Xcode 빌드 결과');
+});
+
+test('찾는 항목이 늘면 지난 결과를 보여줄 때 알린다: 엔진과 화면의 숫자가 같다', () => {
+  const { RULES } = require('../src/core/scan'); const shown = /const RULES = (\d+);/.exec(fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8'));
+  assert.strictEqual(Number(shown[1]), RULES); assert.strictEqual(result.rules, RULES);
+});
+
+test('앱에서 직접 비워야 하는 곳: 지도에서 찾아 큰 것부터 보여주고, 순서에는 잃을 수 있는 것을 함께 적는다', async () => {
+  const ways = require('../src/renderer/ways'); const tree = require('../src/renderer/maptree'); const { measure } = require('../src/core/disk');
+  const at = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'way-'))); const home = path.join(at, 'Users/me'); const put = (p, mb) => { const f = path.join(home, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(mb * MB, 1)); };
+  put('Library/Containers/com.kakao.KakaoTalkMac/Data/chat.db', 9); put('Library/Containers/com.docker.docker/Data/vms/0/Docker.raw', 12); put('.ollama/models/blobs/x', 7); put('.cache/huggingface/hub/y', 6); put('.cache/uv/z', 5); put('Library/Developer/CoreSimulator/Devices/A/disk', 8); put('Library/Mobile Documents/com~apple~CloudDocs/a.bin', 11); put('Library/Messages/Attachments/a.mov', 10); put('Pictures/Photos Library.photoslibrary/originals/p.heic', 13); put('.lmstudio/models/m', 2);
+  const r = await measure({ home, base: at, full: true, workers: 1 }); const got = ways.list(r.kinds, home, tree, 5e6);
+  assert.deepStrictEqual(got.map((x) => [x.way.id, Math.round(x.size / MB)]), [['photos', 13], ['docker', 12], ['icloud', 11], ['messages', 10], ['kakao', 9], ['simulator', 8], ['ollama', 7], ['huggingface', 6]]);
+  for (const g of got) assert.ok(tree.follow(r.kinds, g.trail).length === g.trail.length, `${g.way.id} 자리`);
+  assert.strictEqual(ways.of(path.join(home, 'Library/Containers/com.docker.docker/Data'), home).id, 'docker'); assert.strictEqual(ways.of(path.join(home, '.cache/uv'), home), null); assert.strictEqual(ways.of(path.join(home, 'Library/Containers'), home), null);
+  for (const w of ways.WAYS) { assert.ok(w.steps.length >= 2 && !w.steps[0].startsWith('{c}'), w.id); assert.ok(!!w.warn !== !!w.note, `${w.id}: 잃을 수 있는 것이나 알아 둘 것 하나`); assert.ok((w.app || w.open) && w.go, `${w.id}: 여는 버튼`); }
+  assert.strictEqual(new Set(ways.WAYS.map((w) => w.id)).size, ways.WAYS.length); fs.rmSync(at, { recursive: true, force: true });
 });
 
 test('늘어난 곳: 폴더 크기를 적어 두었다가, 늘어난 까닭이 되는 곳까지 짚어 준다', () => {

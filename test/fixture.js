@@ -66,7 +66,27 @@ function photoSet() {
   return pictures;
 }
 
-function makeHome({ photos = false } = {}) {
+/** 개발 도구 · 오래된 프로젝트 · 어도비 · 앱에서 직접 비워야 하는 자료 */
+function addDev(home) {
+  const put = (p, size) => write(path.join(home, p), crypto.randomBytes(size)); const text = (p, s) => write(path.join(home, p), s);
+  put('.npm/_cacache/content-v2/sha512/ab', 4 * MB); text('.npm/_logs/a.log', 'log'); put('.cache/uv/archive-v0/x', 3 * MB); put('.gradle/caches/modules-2/a.jar', 2 * MB); put('Library/Developer/Xcode/DerivedData/App-abc/Build/x.o', 5 * MB);
+  put('.m2/repository/내 꾸러미.jar', 2 * MB); put('Library/Developer/Xcode/Archives/2024-01-01/App.xcarchive/app', 2 * MB); put('.claude/projects/대화.jsonl', 2 * MB);
+  put('Library/Application Support/Adobe/Common/Media Cache Files/a.cfa', 6 * MB); put('Library/Application Support/Adobe/Common/Media Cache/b.mcdb', 1200 * 1000); put('Library/Application Support/Adobe/Common/Motion Graphics Templates/내 템플릿.mogrt', 2 * MB);
+  // git이 기억하는 파일 목록(index). 이름만 맞으면 되므로 나머지는 비워 둔다
+  const index = (root, names, version = 2) => { const head = Buffer.alloc(12); head.write('DIRC'); head.writeUInt32BE(version, 4); head.writeUInt32BE(names.length, 8); write(path.join(home, root, '.git/index'), Buffer.concat([head, ...names.map((n) => Buffer.concat([Buffer.alloc(62), Buffer.from(n), Buffer.alloc(2)]))])); };
+  const project = (at, { lock = 'package.json', dir = 'node_modules', git, v } = {}) => { text(`${at}/${lock}`, '{}'); text(`${at}/src/main.js`, 'code'); put(`${at}/${dir}/lib/big.bin`, 1500 * 1000); if (git) { text(`${at}/.git/HEAD`, 'ref: refs/heads/main'); index(at, git, v); } };
+  const P = 'Projects/옛날';
+  project(`${P}/쇼핑몰`, { git: ['package.json', 'src/main.js'] }); project(`${P}/블로그`); put(`${P}/블로그/.next/cache/x`, 1300 * 1000); // 추천해야 하는 것
+  project(`${P}/러스트`, { lock: 'Cargo.toml', dir: 'target' }); text(`${P}/러스트/target/CACHEDIR.TAG`, 'x');
+  project(`${P}/모노`, { git: ['package.json'] }); project(`${P}/모노/packages/web`);
+  project(`${P}/함께 저장`, { git: ['package.json', 'node_modules/lib/big.bin'] }); project(`${P}/새 형식`, { git: ['package.json'], v: 4 }); // 추천하면 안 되는 것
+  project(`${P}/고치는 꾸러미`); text(`${P}/고치는 꾸러미/node_modules/mine/.git/HEAD`, 'x'); put(`${P}/목록 없음/node_modules/lib/big.bin`, 1500 * 1000); project(`${P}/그냥 target`, { lock: 'notes.txt', dir: 'target' });
+  const all = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => { const p = path.join(d, e.name); if (e.isDirectory()) all(p); age(p, 400); }); all(path.join(home, P));
+  project(`${P}/고치지 않고 실행만`); project(`${P}/나눠 쓰는 부품`); text(`${P}/나눠 쓰는 부품/node_modules/.pnpm/lock.yaml`, 'x'); all(path.join(home, P, '고치지 않고 실행만')); all(path.join(home, P, '나눠 쓰는 부품')); fs.utimesSync(path.join(home, P, '고치지 않고 실행만/package.json'), new Date(), new Date(Date.now() - 400 * DAY));
+  project('Projects/요즘 것', { git: ['package.json'] }); project(`${P}/안쪽만 최근`); all(path.join(home, P, '안쪽만 최근')); write(path.join(home, P, '안쪽만 최근/src/deep/어제.js'), 'x'); project(`${P}/어제 저장`, { git: ['package.json'] }); all(path.join(home, P, '어제 저장')); write(path.join(home, P, '어제 저장/.git/logs/HEAD'), 'commit');
+}
+
+function makeHome({ photos = false, dev = false } = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'malkkeum-')));
   const a = crypto.randomBytes(2 * MB);
   const b = crypto.randomBytes(2 * MB);
@@ -143,6 +163,7 @@ function makeHome({ photos = false } = {}) {
   write(path.join(home, 'Library/LaunchAgents/com.example.updater.plist'),
     '<?xml version="1.0"?><plist><dict><key>Label</key><string>com.example.updater</string><key>ProgramArguments</key><array><string>/Applications/Example Updater.app/Contents/MacOS/updater</string></array><key>RunAtLoad</key><true/></dict></plist>');
   write(path.join(home, 'Movies/big.mov'), crypto.randomBytes(101 * MB));
+  if (dev) addDev(home);
   return home;
 }
 

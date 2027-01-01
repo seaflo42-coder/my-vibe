@@ -26,10 +26,11 @@ function isPackageDir(name) {
  * @param {number} [o.minSize]   이 크기 미만 파일은 보고하지 않음
  * @param {Set<string>} [o.keepExts] 이 확장자의 파일은 크기가 작아도 보고함
  * @param {(f:object)=>void} o.onFile
+ * @param {(dir:string, entries:object[], newest:number)=>void} [o.onDir] 폴더 하나를 다 읽을 때마다 (newest: 그 폴더의 파일 가운데 가장 최근에 고친 때)
  * @param {(p:object)=>void} [o.onProgress]
  * @param {()=>boolean} [o.isCancelled]
  */
-async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onProgress, isCancelled }) {
+async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onDir, onProgress, isCancelled }) {
   const skip = new Set(skipPaths.map((p) => path.resolve(p)));
   const seenDirs = new Set();
   const stack = [];
@@ -63,7 +64,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
     }
     stats.dirs++;
     const repo = parentRepo || entries.some((e) => e.name === '.git');
-    const fileNames = [];
+    const fileNames = []; let newest = 0;
     for (const ent of entries) {
       const name = ent.name;
       if (name.startsWith('.')) continue; // 숨김 항목은 건드리지 않음
@@ -84,6 +85,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
         const st = sts[j];
         if (!st || !st.isFile()) continue;
         stats.files++;
+        if (st.mtimeMs > newest) newest = st.mtimeMs;
         stats.bytes += st.size;
         if (st.size < minSize) {
           const n = chunk[j]; const dot = n.lastIndexOf('.');
@@ -103,6 +105,7 @@ async function walk({ roots, skipPaths = [], minSize = 0, keepExts, onFile, onPr
         });
       }
     }
+    if (onDir) onDir(dir, entries, newest);
     const now = Date.now();
     if (onProgress && now - lastTick > 120) {
       lastTick = now;
@@ -128,17 +131,15 @@ async function dirInfo(target, isCancelled) {
   let repo = false;
   let library = false;
   const stack = [target];
-  while (stack.length) {
-    if (isCancelled && isCancelled()) break;
-    const p = stack.pop();
+  const look = async (p) => {
     let st;
     try {
       st = await fsp.lstat(p);
     } catch (e) {
       if (e.code === 'EACCES' || e.code === 'EPERM') denied = true;
-      continue;
+      return;
     }
-    if (st.isSymbolicLink()) continue;
+    if (st.isSymbolicLink()) return;
     if (st.isDirectory()) {
       try {
         const names = await fsp.readdir(p);
@@ -151,11 +152,16 @@ async function dirInfo(target, isCancelled) {
         if (e.code === 'EACCES' || e.code === 'EPERM') denied = true;
       }
     } else if (st.isFile()) {
-      if (p.endsWith('/.DS_Store')) { ds += st.size; continue; } // Finder가 폴더를 열기만 해도 바뀌는 파일은 빼고
+      if (p.endsWith('/.DS_Store')) { ds += st.size; return; } // Finder가 폴더를 열기만 해도 바뀌는 파일은 빼고
       size += st.size;
       count++;
       if (st.mtimeMs > newestMs) newestMs = st.mtimeMs;
     }
+  };
+  // 파일이 수십만 개인 폴더도 금방 끝나게 한 번에 여러 개씩 살핀다
+  while (stack.length) {
+    if (isCancelled && isCancelled()) break;
+    await Promise.all(stack.splice(-64).map(look));
   }
   return { size, ds, count, denied, newestMs, repo, library };
 }

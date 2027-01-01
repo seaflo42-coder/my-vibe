@@ -4,14 +4,18 @@ const path = require('path');
 const { walk } = require('./walk');
 const { findDuplicates, pickOriginal } = require('./duplicates');
 const { buildRecommendations } = require('./recommend');
+const { partsFinder } = require('./parts');
 const { cloneIds, realWaste } = require('./clones');
 const { TYPE_GROUPS, EXT_SET, indexByType, summarize } = require('./filetypes');
 
 const KEEP_MIN = 100 * 1000; // 이보다 작은 파일은 정리 효과가 거의 없어 기억하지 않음
 
+/** 찾는 항목을 늘릴 때마다 올린다. 예전 결과에는 새 항목이 없다는 것을 화면에서 알려 준다 */
+const RULES = 2;
+
 async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = process.platform === 'darwin', onProgress = () => {}, isCancelled = () => false, cache = null, readClones = cloneIds, maxGroups = 20000 }) {
   const started = Date.now();
-  const files = [];
+  const files = []; const parts = partsFinder();
   const scanRoots = roots && roots.length ? roots : [home];
   const walkStats = await walk({
     roots: scanRoots,
@@ -19,6 +23,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = p
     minSize: KEEP_MIN,
     keepExts: EXT_SET, // 확장자로 찾을 수 있는 파일은 작아도 기억해 둔다
     onFile: (f) => files.push(f),
+    onDir: parts.onDir,
     onProgress: (p) => onProgress({ phase: 'walk', ...p }),
     isCancelled,
   });
@@ -41,7 +46,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = p
   if (isCancelled()) return null;
 
   const categories = await buildRecommendations({
-    home, files, useBirthtime,
+    home, files, parts, useBirthtime,
     onProgress: (p) => onProgress({ phase: 'recommend', ...p }),
     isCancelled,
   });
@@ -54,6 +59,7 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = p
   for (const [e, arr] of byExt) typeFiles[e] = arr.map(slim);
   const groups = allGroups.slice(0, maxGroups).map((g) => ({ ...g, keep: pickOriginal(g.files).path, files: g.files.map(slim) }));
   return {
+    rules: RULES,
     roots: scanRoots,
     typeGroups: TYPE_GROUPS,
     types: summarize(byExt),
@@ -76,4 +82,4 @@ async function runScan({ home, roots, minDupSize = 1000 * 1000, useBirthtime = p
   };
 }
 
-module.exports = { runScan };
+module.exports = { runScan, RULES };

@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('api', {
   photosCancel: () => ipcRenderer.invoke('photos:cancel'),
   onPhotosProgress: on('photos:progress'),
   checkUpdate: (manual) => ipcRenderer.invoke('update:check', manual === true),
+  copyText: (s) => ipcRenderer.invoke('app:copy', s),
+  wayOpen: (id) => ipcRenderer.invoke('way:open', id),
   skipUpdate: () => ipcRenderer.invoke('update:skip'),
   onUpdateFound: on('update:found'),
   openUpdate: () => ipcRenderer.invoke('update:open'),

@@ -20,6 +20,7 @@ const LIB = {
   'Mobile Documents': ['iCloud Drive', '이 맥에 내려받아 둔 만큼만 공간을 차지해요'], CloudStorage: ['다른 클라우드', 'Dropbox, Google Drive처럼 맥에 연결한 클라우드예요'],
   Developer: ['애플 개발 도구(Xcode)'], Metadata: ['검색(Spotlight) 자료', '맥이 검색을 빠르게 하려고 만들어 둔 자료예요'],
   Photos: ['사진 앱 자료'], Audio: ['음악 앱의 악기 소리', 'GarageBand, Logic Pro의 소리 자료예요'], Fonts: ['글꼴'], Preferences: ['앱 설정'], Safari: ['Safari 자료'], Biome: ['맥이 쓰는 사용 기록'], Updates: ['업데이트 파일'],
+  'Containers/com.docker.docker': ['Docker', '내려받은 이미지와 만들어 둔 컨테이너예요. Docker에서 비워야 해요'],
   'Developer/Xcode': ['Xcode 자료'], 'Developer/CoreSimulator': ['아이폰 시뮬레이터', 'Xcode의 설정에서 안 쓰는 기기를 지울 수 있어요'],
   'Application Support/MobileSync': ['아이폰 · 아이패드 백업', '정리 추천의 기기 백업에서 오래된 것을 지울 수 있어요'],
   'Application Support/Google': ['Google 앱 자료', '크롬의 방문 기록, 확장 기능, 임시 파일이 들어 있어요'],

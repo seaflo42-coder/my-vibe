@@ -12,6 +12,22 @@ const LARGE_FILE = 100 * 1000 * 1000;
 const OLD_DAYS = 180;
 const MIN_ITEM = 1000 * 1000;
 
+// 도구가 스스로 다시 받거나 만드는 것만 적는다. 직접 설치한 것(.m2의 내 꾸러미), 앱 보관본(Archives), 대화 기록은 넣지 않는다
+const DEV_CACHES = [
+  ['Library/Developer/Xcode/DerivedData', 'Xcode · 빌드 결과'],
+  ['Library/Developer/Xcode/iOS DeviceSupport', 'Xcode · 아이폰 연결 자료'],
+  ['Library/Developer/Xcode/watchOS DeviceSupport', 'Xcode · 애플워치 연결 자료'],
+  ['Library/Developer/Xcode/tvOS DeviceSupport', 'Xcode · Apple TV 연결 자료'],
+  ['Library/Developer/CoreSimulator/Caches', '아이폰 시뮬레이터 · 임시 파일'],
+  ['.npm/_cacache', 'npm · 내려받은 자료'], ['.npm/_npx', 'npx · 한 번 쓰고 남은 도구'], ['.bun/install/cache', 'Bun · 내려받은 자료'],
+  ['.cache/yarn', 'Yarn · 내려받은 자료'], ['.cache/node-gyp', 'Node · 빌드 자료'],
+  ['.cache/uv', 'Python(uv) · 내려받은 자료'], ['.cache/pip', 'Python(pip) · 내려받은 자료'], ['.cache/pre-commit', 'pre-commit · 내려받은 도구'],
+  ['.gradle/caches', 'Gradle · 내려받은 자료'], ['.gradle/wrapper/dists', 'Gradle · 내려받은 도구'],
+  ['.cargo/registry/cache', 'Rust · 내려받은 자료'], ['.cargo/registry/src', 'Rust · 풀어 둔 자료'],
+  ['.nuget/packages', 'NuGet · 내려받은 자료'], ['.composer/cache', 'Composer · 내려받은 자료'], ['.cocoapods/repos/trunk', 'CocoaPods · 부품 목록'],
+];
+const ADOBE_CACHES = ['Media Cache Files', 'Media Cache', 'Peak Files'].map((n) => [`Library/Application Support/Adobe/Common/${n}`, { 'Media Cache Files': '영상 미리보기 자료', 'Media Cache': '미리보기 목록', 'Peak Files': '소리 파형 자료' }[n]]);
+
 async function listChildren(dir) {
   try {
     return (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => !e.isSymbolicLink());
@@ -46,9 +62,10 @@ function category(id, title, desc, safety, items, extra = {}) {
  * @param {object} o
  * @param {string} o.home  사용자 홈 폴더
  * @param {Array}  o.files walk()가 모은 파일 목록
+ * @param {object} [o.parts] walk()가 모은 프로젝트의 부품 폴더 후보 (parts.js)
  * @param {number} [o.now]
  */
-async function buildRecommendations({ home, files, now = Date.now(), useBirthtime = true, onProgress, isCancelled }) {
+async function buildRecommendations({ home, files, parts, now = Date.now(), useBirthtime = true, onProgress, isCancelled }) {
   const cats = [];
   const used = new Set();
   const step = (label) => onProgress && onProgress({ label });
@@ -93,18 +110,29 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
     cats.push(category('logs', '기록 파일 (로그)', '앱이 남긴 작동 기록이에요. 평소에는 볼 일이 없어요.', 'safe', logs));
   }
 
-  // 5) 개발 도구 임시 파일
+  // 5) 개발 도구가 내려받거나 만들어 둔 자료. 지워도 도구가 스스로 다시 받는 것만 넣는다
   step('개발 도구');
-  const devItems = [];
-  for (const rel of [
-    'Developer/Xcode/DerivedData', 'Developer/Xcode/iOS DeviceSupport', 'Developer/CoreSimulator/Caches',
-  ]) {
-    const p = path.join(lib, rel);
-    const { size } = await dirSize(p, isCancelled);
-    if (size >= MIN_ITEM) devItems.push({ path: p, name: rel.split('/').slice(1).join(' / '), size, mtimeMs: await touched(p), isDir: true });
-  }
+  const named = async (list, extra) => {
+    const out = [];
+    for (const [rel, name] of list) {
+      if (isCancelled && isCancelled()) break;
+      const p = path.join(home, rel); const st = await fsp.lstat(p).catch(() => null);
+      if (!st || !st.isDirectory()) continue;
+      const { size } = await dirSize(p, isCancelled);
+      if (size >= MIN_ITEM) out.push({ path: p, name, size, mtimeMs: st.mtimeMs, isDir: true, ...extra });
+    }
+    return out.sort((a, b) => b.size - a.size);
+  };
+  const devItems = await named(DEV_CACHES);
   if (devItems.length) {
-    cats.push(category('dev', 'Xcode 임시 파일', 'Xcode가 만든 임시 자료예요. 지워도 다시 만들어져요.', 'safe', devItems));
+    cats.push(category('dev', '개발 도구 임시 파일', 'Xcode, npm, Python 같은 도구가 내려받아 둔 자료예요. 지워도 필요하면 다시 받아요. 개발 도구를 닫고 지우세요.', 'safe', devItems));
+  }
+
+  // 5-0) 어도비 영상 프로그램의 임시 파일. 빈 폴더는 남겨 둔다(remake): 자리가 없으면 프로그램이 경고를 띄울 수 있다
+  step('어도비 임시 파일');
+  const adobe = await named(ADOBE_CACHES, { remake: true });
+  if (adobe.length) {
+    cats.push(category('adobe', '어도비 영상 임시 파일', '프리미어 프로 등이 영상을 빨리 보여주려고 만든 자료예요. 원본 영상은 그대로예요. 프로그램을 닫고 지우세요. 다음에 프로젝트를 열 때 다시 만드느라 조금 느릴 수 있어요.', 'safe', adobe));
   }
 
   // 5-1) 브라우저 임시 파일: 웹사이트를 빨리 열려고 쌓아 둔 자료. 방문 기록·로그인·책갈피는 건드리지 않는다
@@ -184,6 +212,15 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
     cats.push(category('oldDownloads', '오래된 다운로드', `다운로드 폴더에서 ${OLD_DAYS / 30}개월 넘게 손대지 않은 항목이에요.`, 'review', oldDl));
   }
 
+  // 6-1) 오래된 프로젝트의 부품 폴더: 설치 명령으로 다시 받을 수 있지만, 그 명령을 직접 실행해야 하므로 확인이 필요하다
+  step('오래된 프로젝트');
+  const inOldDl = (p) => oldDl.some((d) => d.isDir && p.startsWith(d.path + path.sep));
+  const partItems = parts ? await parts.find({ now, oldDays: OLD_DAYS, minSize: MIN_ITEM, useBirthtime, isCancelled, skip: inOldDl }) : [];
+  if (partItems.length) {
+    cats.push(category('parts', '오래된 프로젝트의 부품', `${OLD_DAYS / 30}개월 넘게 쉬고 있는 개발 프로젝트가 내려받아 둔 부품이에요. 직접 만든 파일은 남아요. 다시 작업하려면 설치 명령(npm install 등)을 한 번 실행해야 해요.`, 'review', partItems));
+  }
+  const inParts = (p) => partItems.some((d) => p.startsWith(d.path + path.sep));
+
   // 7) 아이폰/아이패드 백업
   step('기기 백업');
   const backups = await sizedChildren(path.join(lib, 'Application Support', 'MobileSync', 'Backup'), { isCancelled });
@@ -193,9 +230,8 @@ async function buildRecommendations({ home, files, now = Date.now(), useBirthtim
 
   // 8) 큰 파일
   step('큰 파일');
-  const inOldDl = (p) => oldDl.some((d) => d.isDir && p.startsWith(d.path + path.sep));
   const large = files
-    .filter((f) => f.size >= LARGE_FILE && !f.cloudOnly && !used.has(f.path) && !inOldDl(f.path))
+    .filter((f) => f.size >= LARGE_FILE && !f.cloudOnly && !used.has(f.path) && !inOldDl(f.path) && !inParts(f.path))
     .sort((a, b) => b.size - a.size)
     .slice(0, 5000)
     .map((f) => ({ path: f.path, name: path.basename(f.path), size: f.size, mtimeMs: f.mtimeMs, ...(f.repo ? { repo: true } : null) }));

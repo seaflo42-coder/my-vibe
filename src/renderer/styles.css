@@ -723,3 +723,20 @@ span.chev { width: 16px; flex: none; }
 .mvprog .foot { margin-top: 12px; }
 /* 창이 좁으면 고른 개수 표시가 길어져도 버튼이 밀리지 않게 아이콘만 남긴다 */
 @media (max-width: 1000px) { #moveBtn .long { display: none; } #moveBtn { padding: 0 11px; } }
+
+/* 앱에서 비우는 순서 (전체 지도의 "줄일 수 있는 곳") */
+.modal.steps-on { width: 460px; }
+.modal .steps { margin: 16px 0 0; padding: 4px 16px; list-style: none; counter-reset: step; text-align: left; background: var(--recess); border-radius: 18px; max-height: 300px; overflow-y: auto; }
+.modal .steps li { position: relative; display: block; padding: 11px 0 11px 34px; line-height: 1.5; counter-increment: step; }
+.modal .steps li + li { border-top: 1px solid var(--separator); }
+.modal .steps li::before { content: counter(step); position: absolute; left: 0; top: 11px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.12); font: var(--t-caption); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cmdcopy { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; margin-top: 8px; padding: 6px 12px; border: 0; border-radius: 12px; background: rgba(0,0,0,.28); color: var(--label); text-align: left; cursor: default; }
+.cmdcopy:hover { background: rgba(0,0,0,.4); }
+.cmdcopy code { flex: 1; font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+.cmdcopy svg { width: 15px; height: 15px; color: var(--label2); }
+.modal p.warnline, .modal p.noteline { display: flex; align-items: flex-start; gap: 8px; margin: 14px 4px 0; font: var(--t-caption); font-size: 13px; line-height: 1.5; text-align: left; }
+.modal p.warnline { color: #ffc266; }
+.modal p.noteline { color: var(--label2); }
+.modal p.warnline svg, .modal p.noteline svg { flex: none; width: 16px; height: 16px; margin-top: 2px; }
+.way .tile svg { color: #fff; }
+.cat-head .d, .way .d { white-space: normal; text-wrap: pretty; } /* 설명은 "…"로 자르지 않는다 */

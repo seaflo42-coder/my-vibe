@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net, powerSaveBlocker, powerMonitor, Tray, Notification } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, dialog, shell, nativeTheme, systemPreferences, Menu, nativeImage, net, powerSaveBlocker, powerMonitor, Tray, Notification } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -12,6 +12,7 @@ const opt = require('../core/optimize');
 const filter = require('../renderer/filter');
 const filetypes = require('../core/filetypes');
 const apps = require('../core/apps');
+const ways = require('../renderer/ways');
 const sec = require('../core/security');
 const { dirSize, dirInfo, isRealPackage } = require('../core/walk');
 const folder = require('../core/folder');
@@ -92,7 +93,7 @@ function rememberScan(result) {
   const known = new Map();
   for (const g of result.groups) for (const f of g.files) known.set(f.path, { size: f.size, mtimeMs: f.mtimeMs });
   for (const c of result.categories) {
-    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null) });
+    for (const i of c.items) known.set(i.path, { size: i.size, mtimeMs: i.mtimeMs, isDir: !!i.isDir, ...(i.newestMs != null ? { newestMs: i.newestMs } : null), ...(i.remake ? { remake: true } : null) });
     for (const i of c.items) if (i.isDir && isRealPackage(i.path)) i.pack = true; // 앱처럼 폴더지만 하나의 파일로 다루는 것은 펼치지 않는다
   }
   peekSeen = new Set(); faceSeen.clear();
@@ -254,6 +255,7 @@ async function trashChecked(paths, opts) {
   for (const p of trashed) {
     const k = lastScan.known.get(p);
     if (k) freed += k.size;
+    if (k && k.remake) await fsp.mkdir(p).catch(() => {}); // 프로그램이 자리를 찾지 못하는 일이 없게 빈 폴더를 남긴다
   }
   const removed = [...trashed, ...gone];
   const goneNow = coverFinder(new Set(removed)); // 없어진 항목이거나, 없어진 폴더 안에 있던 것
@@ -1005,6 +1007,16 @@ function showWindow(view) {
 }
 const watch = require('./watch')({ app, Tray, Menu, Notification, nativeImage, powerMonitor, ipcMain, send, settings, diskMap, show: showWindow, hasWindow: () => !!win, openSettings: (u) => { if (IS_MAC) shell.openExternal(u); }, openUpdate: () => updates.open() });
 const updates = require('./update')({ ipcMain, net, shell, version: app.getVersion(), send, settings, onFound: watch.found });
+
+// 앱에서 직접 비워야 하는 것: 그 앱이나 설정을 열어 주기만 한다. 열 수 있는 것은 ways.js에 적힌 것뿐이다
+ipcMain.handle('way:open', async (_e, id) => {
+  const w = ways.WAYS.find((x) => x.id === id);
+  if (!w || !IS_MAC) return false;
+  if (w.open === 'icloud') return !(await shell.openPath(path.join(HOME, 'Library/Mobile Documents/com~apple~CloudDocs')));
+  if (w.open === 'storage') { await shell.openExternal('x-apple.systempreferences:com.apple.settings.Storage'); return true; }
+  return new Promise((ok) => { execFile('/usr/bin/open', ['-b', w.app], { timeout: 10000 }, (err) => ok(!err)); });
+});
+ipcMain.handle('app:copy', (_e, s) => { clipboard.writeText(String(s).slice(0, 300)); return true; });
 
 ipcMain.handle('app:accent', () => (IS_MAC ? accentHex() : null));
 

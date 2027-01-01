@@ -222,16 +222,27 @@
     $('toastRoot').replaceChildren(t);
     setTimeout(() => t.remove(), action ? 10000 : 4000);
   }
-  function modal({ glyph = 'trash', tone = '', title, body, list, stack, confirm, cancel = '취소', danger, extra }) {
+  /** steps: 번호를 붙여 보여줄 순서. {c}로 시작하면 앞 순서에 딸린 터미널 명령이고, 누르면 복사된다 */
+  function stepList(steps) {
+    const out = [];
+    for (const s of steps) {
+      if (!s.startsWith('{c}')) { out.push(h('li', {}, h('span', {}, s))); continue; }
+      const cmd = s.slice(3);
+      out[out.length - 1].append(h('button', { class: 'cmdcopy', type: 'button', title: '눌러서 복사하기', 'aria-label': `명령 복사: ${cmd.trim()}`, onclick: async () => { await api.copyText(cmd); toast('명령을 복사했어요. 터미널에 붙여 넣으세요.'); } }, h('code', {}, cmd.trim()), icon('copy')));
+    }
+    return h('ol', { class: 'steps' }, out);
+  }
+  function modal({ glyph = 'trash', tone = '', title, body, list, steps, after, stack, confirm, cancel = '취소', danger, extra }) {
     return new Promise((resolve) => {
       const close = (v) => { document.removeEventListener('keydown', onKey); ov.remove(); resolve(v); };
       const onKey = (e) => { if (e.key === 'Escape') close(false); };
       const okBtn = h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => close(true) }, confirm);
       const ov = h('div', { class: 'overlay', onclick: (e) => { if (e.target === ov) close(false); } },
-        h('div', { class: 'modal' + (list ? ' wide' : ''), role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+        h('div', { class: 'modal' + (steps ? ' wide steps-on' : list ? ' wide' : ''), role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
           h('div', { class: 'orb ' + tone }, icon(glyph)),
           h('h2', {}, title),
           body && h('p', {}, body),
+          steps && stepList(steps), after,
           list && h('ul', { class: stack ? 'stack' : '' }, list.map((r) => h('li', {}, h('span', { class: 'li-t' }, r.title, r.tag && h('span', { class: 'chipq' }, r.tag)), h('span', { class: 'li-s num' }, r.sub)))),
           h('div', { class: 'btns' }, cancel && h('button', { class: 'btn', onclick: () => close(false) }, cancel),
             extra && h('button', { class: 'btn', onclick: () => close('extra') }, extra), okBtn)));
@@ -633,10 +644,11 @@
   }
 
   // ---------- 그리기: 저장공간 ----------
+  const RULES = 2; // src/core/scan.js와 같은 숫자. 다르면 지난 결과에 새로 찾는 항목이 없다
   const CAT_LOOK = {
     dups: ['copy', 'var(--accent)'], trash: ['trash', 'var(--gray)'], installers: ['box', 'var(--teal)'],
     caches: ['bolt', 'var(--green)'], logs: ['doc', 'var(--gray)'], dev: ['wrench', 'var(--indigo)'],
-    oldDownloads: ['clock', 'var(--orange)'], browsers: ['globe', 'var(--accent)'], mailDownloads: ['mail', 'var(--teal)'], iosUpdates: ['phone', 'var(--indigo)'], iosBackups: ['phone', 'var(--purple)'], large: ['large', 'var(--orange)'],
+    adobe: ['play', 'var(--purple)'], parts: ['folder', 'var(--orange)'], oldDownloads: ['clock', 'var(--orange)'], browsers: ['globe', 'var(--accent)'], mailDownloads: ['mail', 'var(--teal)'], iosUpdates: ['phone', 'var(--indigo)'], iosBackups: ['phone', 'var(--purple)'], large: ['large', 'var(--orange)'],
   };
   function tile(id) {
     const [ic, color] = CAT_LOOK[id] || ['doc', 'var(--gray)'];
@@ -795,7 +807,7 @@
     if (S.done && !S.scanning) out.push(doneCard());
     if (r && S.scannedAt) {
       out.push(h('div', { class: 'banner note', id: 'restored' }, icon('clock'),
-        h('span', { class: 'grow num' }, h('b', {}, `${agoWord(S.scannedAt)}에 검사한 결과예요. `), '그 뒤에 생긴 파일은 들어 있지 않아요. 두 번째 검사부터는 바뀐 파일만 비교해서 더 빨라요.')));
+        h('span', { class: 'grow num' }, h('b', {}, `${agoWord(S.scannedAt)}에 검사한 결과예요. `), r.rules === RULES ? '그 뒤에 생긴 파일은 들어 있지 않아요. 두 번째 검사부터는 바뀐 파일만 비교해서 더 빨라요.' : '말끔이 새로 찾게 된 항목은 아직 없어요. "다시 검사"를 누르면 함께 찾아요.')));
     }
 
     out.push(storageBox(S.scanning ? h('div', { class: 'progress', id: 'progress' }) : null));
@@ -1543,7 +1555,7 @@
     if (!q) { seek('reco', '', []); return; }
     if (SEEK.reco.key === `${q}\0`) return;
     const order = (c) => (c.id === 'oldDownloads' ? 0 : c.safety === 'review' ? 1 : 2);
-    const cats = [...S.result.categories].filter((c) => c.id !== 'iosBackups' && c.id !== 'trash').sort((a, b) => order(a) - order(b)); // 기기 백업 안의 이름은 뜻 없는 기호뿐이다
+    const cats = [...S.result.categories].filter((c) => !['iosBackups', 'trash', 'dev', 'adobe', 'parts'].includes(c.id)).sort((a, b) => order(a) - order(b)); // 기기 백업이나 개발 도구가 쌓은 자료 안의 이름은 뜻 없는 기호뿐이다
     seek('reco', q, cats.flatMap((c) => c.items).filter((i) => canUnfold(i) && !matches(i.path, i.name)).map((i) => i.path));
   }
   /** 이 폴더 안에서 찾은 것들 */
@@ -1908,7 +1920,7 @@
 
   const moreHits = (sec) => h('p', { class: 'foot inpane num' }, `맞는 항목이 ${nf.format(sec.more)}개 더 있어요. 검색어를 더 자세히 넣어 주세요.`);
   /** 그림으로 볼 것이 있는 묶음인지. 앱이 쌓아 둔 임시 폴더뿐인 묶음은 크게 해도 볼 것이 없어 목록으로 둔다 */
-  const hasPics = (sec) => sec.safety !== 'safe' || sec.items.some((i) => !canUnfold(i));
+  const hasPics = (sec) => (sec.safety !== 'safe' && sec.id !== 'parts') || sec.items.some((i) => !canUnfold(i));
   // ---------- 보기 1: 목록 ----------
   function viewList(secs, kind) {
     const gone = goneFn();
@@ -1968,6 +1980,7 @@
       }
       out.push(card);
     }
+    if (!words().length && !narrowed(kind)) out.push(h('div', { class: 'banner note', id: 'toWays' }, icon('map'), h('span', { class: 'grow' }, '카카오톡이나 Docker처럼 그 앱에서 직접 비워야 하는 것은 전체 지도에서 순서를 알려드려요.'), h('button', { class: 'btn small', onclick: () => go('map') }, '전체 지도 열기')));
     if (SEEK.reco.cut && words().length) out.push(h('p', { class: 'foot inpane' }, '파일이 아주 많은 폴더는 일부만 살펴봤어요. 그 폴더를 열어서 찾아 주세요.'));
     return out;
   }
@@ -2891,7 +2904,7 @@
 
   // ---------- 전체 지도 (map.js) ----------
   const MAP = window.MAPVIEW({
-    h, icon, fmt, nf, api, S, toast, thumb, iconBtn, sortMenu, menuBtn, pickBtn, squarify, ko, go, renderMain, openFolder, preview, emptyTrash, tilde, words, refreshDisk,
+    h, icon, fmt, nf, api, S, toast, thumb, iconBtn, sortMenu, menuBtn, pickBtn, squarify, ko, go, renderMain, openFolder, modal, preview, emptyTrash, tilde, words, refreshDisk,
     matches: (name, label) => window.FILTER.has(window.FILTER.norm(`${name} ${label}`), words()),
     clearQuery: (all) => { setQuery(''); if (all) openSearch(false); }, top: () => { $('main').scrollTop = 0; },
   });

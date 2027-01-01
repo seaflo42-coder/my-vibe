@@ -57,6 +57,8 @@ const soundOn = (page) => async (what) => {
     for (const e of document.querySelectorAll('.tp-top, .tl-head')) { const gap = e.getBoundingClientRect().top - e.parentElement.getBoundingClientRect().top; if (gap > 1) out.push(`제목 위에 틈: ${e.className} ${gap}px`); }
     // 이름은 어떤 창 크기에서도 알아볼 만큼 보여야 한다
     for (const n of document.querySelectorAll('label.row .name, .pcard .name')) { const r = n.getBoundingClientRect(); if (r.width > 0 && r.width < 80 && n.scrollWidth > n.clientWidth + 1) out.push(`이름이 거의 안 보임: ${n.textContent} (${Math.round(r.width)})`); }
+    // 설명 글은 "…"로 잘리지 않고 끝까지 보여야 한다
+    for (const d of document.querySelectorAll('.cell .d, .modal p, .banner .grow')) if (d.offsetParent && d.scrollWidth > d.clientWidth + 1 && getComputedStyle(d).textOverflow === 'ellipsis') out.push(`잘린 설명: ${d.textContent.slice(0, 40)}`);
     const note = document.querySelector('.toast'); const foot = document.querySelector('.sheet-foot');
     if (note && foot) out.push('알림이 폴더 화면의 버튼을 가림');
     for (const row of document.querySelectorAll('.cmdrow, .gacts')) {
