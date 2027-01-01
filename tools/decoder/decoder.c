@@ -23,6 +23,7 @@ static struct SwsContext *yuv, *rgb;
 static struct SwrContext *swr;
 static int vi = -1, ai = -1, eof, rate;
 static double total, at, start, until, step, lastv, lasta;
+static int moved; /* 옮긴 뒤 시각이 적힌 그림을 아직 못 만났는지 */
 static uint8_t *vout, *aout, *shot;
 static unsigned vcap, acap, scap;
 
@@ -115,7 +116,7 @@ int API(mk_seek)(double t, int exact, double back) {
   if (vc) avcodec_flush_buffers(vc);
   if (ac) avcodec_flush_buffers(ac);
   if (swr) swr_free(&swr);
-  eof = 0; until = exact ? t : -1; lastv = lasta = t - step;
+  eof = 0; until = exact ? t : -1; lastv = lasta = t - step; moved = 1;
   return 0;
 }
 static double when(AVFrame *f, int i, double prev, double d) {
@@ -130,7 +131,10 @@ int API(mk_next)(void) {
     int r = vc ? avcodec_receive_frame(vc, fr) : -1;
     if (r >= 0) {
       double t = when(fr, vi, lastv, step);
-      if (t <= lastv && t > lastv - 2) t = lastv + step; /* 시각이 적혀 있지 않은 파일(avi)에서 순서가 뒤집히지 않게 */
+      /* 시각이 적혀 있지 않은 파일(avi)에서 순서가 뒤집히지 않게. 옮긴 직후의 lastv는 앞 그림의 시각이 아니라 고른 시각이므로,
+         그것과 견주면 조금 앞에서부터 풀어 온 그림이 모두 고른 시각의 그림으로 잘못 적힌다 */
+      if (!moved && t <= lastv && t > lastv - 2) t = lastv + step;
+      if (fr->best_effort_timestamp != AV_NOPTS_VALUE) moved = 0;
       lastv = t;
       if (until >= 0 && t < until - step * 0.5) { /* 끝부분을 고르면 마지막 장면이라도 남긴다 */
         av_frame_unref(vf); av_frame_move_ref(vf, fr); continue;

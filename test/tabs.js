@@ -845,7 +845,7 @@ async function checkTabs({ page, home, shot, settle, only }) {
     assert.ok(Math.abs(await at() - still) < 0.12, `${n}: 멈춤`);
     // 원하는 곳으로 넘기면 멈춘 채로 그 장면이 나온다
     await page.locator('.pbar input:not(.level)').evaluate((e) => { e.value = '1.6'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
-    await lit(); await settle(250);
+    await settle(300); await lit(); // 앞 그림이 아니라 옮긴 곳의 그림을 본다. 이 동영상들은 첫머리만 까맣다
     assert.ok(Math.abs(await at() - 1.6) < 0.2, `${n}: 1.6초로 (${await at()})`);
     if (n === '가족 여행.avi') {
       await shot('t9-video-play');

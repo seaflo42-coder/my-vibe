@@ -793,6 +793,29 @@ test('폴더 안까지 검색: 깊은 곳까지 찾되, 맞는 폴더는 하나�
   fs2.rmSync(root, { recursive: true, force: true });
 });
 
+test('옛날 동영상: 고른 시각의 장면이 나온다 (그림과 적힌 시각이 모두 맞다)', () => {
+  const { openClip } = require('../src/main/decoder/clip');
+  const gray = (p) => new Uint8Array(p.data, 0, p.w * p.h);
+  const gap = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 5) n += Math.abs(a[i] - b[i]); return n / (a.length / 5); };
+  for (const f of ['xvid.avi', 'wmv2.wmv', 'flv1.flv', 'mpeg2.mpg', 'xvid.mkv']) {
+    const open = () => openClip(path.join(__dirname, 'clips', f), 1);
+    const all = []; // 처음부터 차례로 푼 그림
+    let c = open();
+    while (c.next() === 1) all.push([c.time(1), gray(c.picture())]);
+    c.close();
+    // 앞부분은 모두 까매서 장면을 가릴 수 없다
+    for (const t of [0.9, 1.2, 1.6, 1.9]) {
+      c = open(); for (let i = 0; i < 12; i++) c.next(); // 보던 중에 옮긴다
+      assert.ok(c.seek(t, true)); assert.strictEqual(c.next(), 1);
+      const y = gray(c.picture()); let best = [Infinity, 0];
+      for (const [at, z] of all) { const g = gap(y, z); if (g < best[0]) best = [g, at]; }
+      assert.ok(Math.abs(best[1] - t) < 0.13, `${f}: ${t}초를 골랐는데 ${best[1].toFixed(2)}초의 장면`);
+      assert.ok(Math.abs(c.time(1) - best[1]) < 0.02, `${f}: ${best[1].toFixed(2)}초의 장면에 ${c.time(1).toFixed(2)}초라고 적힘`);
+      c.close();
+    }
+  }
+});
+
 test('해독기: 옛날 동영상의 장면과 소리를 풀고, 원하는 곳으로 옮기고, 깨진 파일은 넘어간다', () => {
   const { openClip, stillOf } = require('../src/main/decoder/clip');
   const clips = path.join(__dirname, 'clips');
